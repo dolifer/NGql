@@ -36,7 +36,7 @@ internal static class PreserveExtensions
 
         foreach (var targetPath in fieldPaths)
         {
-            ExtractMatchingFields(query.Definition.FieldsInternal, newQuery.Definition.FieldsInternal, targetPath.AsSpan());
+            ExtractMatchingFields(query.Definition, newQuery.Definition.FieldsInternal, targetPath.AsSpan());
         }
 
         // Mutation roots execute serially in source order, regardless of the order of requested paths.
@@ -131,15 +131,25 @@ internal static class PreserveExtensions
         }
     }
 
-    private static void ExtractMatchingFields(Dictionary<string, FieldDefinition> sourceFields,
+    private static void ExtractMatchingFields(QueryDefinition source,
         Dictionary<string, FieldDefinition> targetFields, ReadOnlySpan<char> path)
     {
         var isLeafPath = SplitFirstSegment(path, out var currentSegment, out var remainingPath);
 
-        var match = FindFieldByNameOrAlias(sourceFields, currentSegment);
-        if (!match.HasValue) return;
-
-        var (fieldKey, fieldDef) = match.Value;
+        FieldDefinition? fieldDef;
+        string fieldKey;
+        if (source.OperationType == OperationType.Mutation)
+        {
+            fieldDef = QueryMap.FindMutationRoot(source.FieldsInternal, currentSegment);
+            if (fieldDef is null) return;
+            fieldKey = fieldDef._effectiveName;
+        }
+        else
+        {
+            var match = FindFieldByNameOrAlias(source.FieldsInternal, currentSegment);
+            if (!match.HasValue) return;
+            (fieldKey, fieldDef) = match.Value;
+        }
 
         if (isLeafPath)
         {

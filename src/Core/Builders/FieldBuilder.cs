@@ -489,7 +489,7 @@ public sealed class FieldBuilder
     /// set this flows from.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static FieldBuilder Create(Dictionary<string, FieldDefinition> fieldDefinitions, string fieldName, string type, IDictionary<string, object?>? arguments, Dictionary<string, object?>? metadata, SortedSet<Variable>? variableSink)
+    internal static FieldBuilder Create(Dictionary<string, FieldDefinition> fieldDefinitions, string fieldName, string type, IDictionary<string, object?>? arguments, Dictionary<string, object?>? metadata, SortedSet<Variable>? variableSink, OperationType operationType = OperationType.Query)
     {
         // Empty/whitespace dotted segments are collapsed by FieldFactory.GetOrAddField below, the
         // same shared routine the instance AddField overloads use — so this factory no longer
@@ -500,7 +500,7 @@ public sealed class FieldBuilder
         var argumentsToUse = arguments is { Count: > 0 } ? arguments : null;
 
         // Use FieldFactory for field creation
-        var field = FieldFactory.GetOrAddField(fieldDefinitions, fieldName, type, argumentsToUse, null, metadata);
+        var field = FieldFactory.GetOrAddField(fieldDefinitions, fieldName, type, argumentsToUse, null, metadata, operationType);
 
         return new FieldBuilder(field, CreateAncestorChain(fieldDefinitions, field, variableSink), variableSink);
     }
@@ -592,9 +592,10 @@ public sealed class FieldBuilder
     /// </summary>
     /// <param name="fields">Target field collection</param>
     /// <param name="fieldDefinition">Field definition to create/merge</param>
-    private static void RecursiveCreateField(Dictionary<string, FieldDefinition> fields, FieldDefinition fieldDefinition)
+    /// <param name="responseKey">Exact mutation root key, or null for normal query merging.</param>
+    private static void RecursiveCreateField(Dictionary<string, FieldDefinition> fields, FieldDefinition fieldDefinition, string? responseKey)
     {
-        var parentField = FieldFactory.CreateOrMergeField(fields, fieldDefinition);
+        var parentField = FieldFactory.CreateOrMergeField(fields, fieldDefinition, responseKey);
 
         // Carry over the incoming field's inline fragments, spreads, and directives (deep-cloned)
         // — CreateOrMergeField only copies name/type/alias/arguments/metadata, so without this the
@@ -643,8 +644,8 @@ public sealed class FieldBuilder
         }
     }
 
-    internal static void Include(Dictionary<string, FieldDefinition> fields, FieldDefinition fieldDefinition)
-        => RecursiveCreateField(fields, fieldDefinition);
+    internal static void Include(Dictionary<string, FieldDefinition> fields, FieldDefinition fieldDefinition, string? responseKey = null)
+        => RecursiveCreateField(fields, fieldDefinition, responseKey);
 
     internal static void Include(FieldChildren children, FieldDefinition fieldDefinition)
         => RecursiveCreateField(children, fieldDefinition);

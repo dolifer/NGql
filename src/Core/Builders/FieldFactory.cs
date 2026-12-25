@@ -16,7 +16,7 @@ internal static class FieldFactory
     /// This overload operates on the root-level <see cref="QueryDefinition.Fields"/> dictionary.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static FieldDefinition GetOrAddField(Dictionary<string, FieldDefinition> fieldDefinitions, ReadOnlySpan<char> fieldPath, ReadOnlySpan<char> type, IDictionary<string, object?>? arguments, string? parentPath = null, Dictionary<string, object?>? metadata = null)
+    internal static FieldDefinition GetOrAddField(Dictionary<string, FieldDefinition> fieldDefinitions, ReadOnlySpan<char> fieldPath, ReadOnlySpan<char> type, IDictionary<string, object?>? arguments, string? parentPath = null, Dictionary<string, object?>? metadata = null, OperationType operationType = OperationType.Query)
     {
         var fieldType = type.IsEmpty ? Constants.DefaultFieldTypeSpan : type;
 
@@ -33,7 +33,7 @@ internal static class FieldFactory
         }
 
         // SLOW PATH: Complex field processing
-        return GetOrAddComplexField(fieldDefinitions, fieldPath, fieldType, arguments, parentPath, metadata);
+        return GetOrAddComplexField(fieldDefinitions, fieldPath, fieldType, arguments, metadata, operationType);
     }
 
     /// <summary>
@@ -175,7 +175,7 @@ internal static class FieldFactory
     }
 
     /// <summary>
-    /// Probes <paramref name="rootFields"/> (keyed <see cref="StringComparer.OrdinalIgnoreCase"/>) by
+    /// Probes <paramref name="rootFields"/> by
     /// span without allocating on .NET 9+, via
     /// <c>Dictionary&lt;TKey,TValue&gt;.GetAlternateLookup&lt;ReadOnlySpan&lt;char&gt;&gt;()</c>. On a
     /// miss (or on net8.0, where the alternate-lookup API does not exist), materializes
@@ -186,9 +186,9 @@ internal static class FieldFactory
     private static bool TryGetRootFieldBySpan(Dictionary<string, FieldDefinition> rootFields, ReadOnlySpan<char> name, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out FieldDefinition? field, out string key)
     {
 #if NET9_0_OR_GREATER
-        if (rootFields.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name, out field))
+        if (rootFields.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name, out var storedKey, out field))
         {
-            key = null!;
+            key = storedKey;
             return true;
         }
         key = name.ToString();
@@ -452,15 +452,11 @@ internal static class FieldFactory
 
     /// <summary>
     /// Gets or adds a complex field with type parsing and alias handling — root-level variant.
-    /// The Dictionary variant is the entry point from QueryBuilder.AddField; callers never pass a
-    /// non-empty parentPath (that's used only by the per-node FieldChildren overload below). The
-    /// parameter exists to share a signature with the FieldChildren variant via the public dispatch.
+    /// Only root mutation fields use alias-aware routing for intermediate segments.
     /// </summary>
     // AddFieldCore rejects null/whitespace fieldPath at the public-API boundary, so by the time
     // we reach here at least one non-whitespace segment exists and result is non-null on exit.
-#pragma warning disable S1172 // parentPath unused — kept for signature symmetry with the FieldChildren variant.
-    private static FieldDefinition GetOrAddComplexField(Dictionary<string, FieldDefinition> fieldDefinitions, ReadOnlySpan<char> fieldPath, ReadOnlySpan<char> fieldType, IDictionary<string, object?>? arguments, string? parentPath, Dictionary<string, object?>? metadata)
-#pragma warning restore S1172
+    private static FieldDefinition GetOrAddComplexField(Dictionary<string, FieldDefinition> fieldDefinitions, ReadOnlySpan<char> fieldPath, ReadOnlySpan<char> fieldType, IDictionary<string, object?>? arguments, Dictionary<string, object?>? metadata, OperationType operationType)
     {
         // Type/alias parsing only ever shrinks the accumulated path, so fieldPath length plus slack
         // for separators is a safe upper bound. Mirror the dotted path: stackalloc for the common
@@ -471,13 +467,13 @@ internal static class FieldFactory
         {
             Span<char> pathBuffer = stackalloc char[512];
             var pathBuilder = new SpanPathBuilder(pathBuffer);
-            return ProcessComplexFieldSegments(fieldDefinitions, fieldPath, fieldType, arguments, metadata, ref pathBuilder);
+            return ProcessComplexFieldSegments(fieldDefinitions, fieldPath, fieldType, arguments, metadata, ref pathBuilder, operationType);
         }
         else
         {
             using var pooledArray = CharArrayPool.GetPooled(estimatedPathLength);
             var pathBuilder = new SpanPathBuilder(pooledArray.AsSpan());
-            return ProcessComplexFieldSegments(fieldDefinitions, fieldPath, fieldType, arguments, metadata, ref pathBuilder);
+            return ProcessComplexFieldSegments(fieldDefinitions, fieldPath, fieldType, arguments, metadata, ref pathBuilder, operationType);
         }
     }
 
@@ -509,7 +505,7 @@ internal static class FieldFactory
         }
     }
 
-    private static FieldDefinition ProcessComplexFieldSegments(Dictionary<string, FieldDefinition> fieldDefinitions, ReadOnlySpan<char> fieldPath, ReadOnlySpan<char> fieldType, IDictionary<string, object?>? arguments, Dictionary<string, object?>? metadata, ref SpanPathBuilder pathBuilder)
+    private static FieldDefinition ProcessComplexFieldSegments(Dictionary<string, FieldDefinition> fieldDefinitions, ReadOnlySpan<char> fieldPath, ReadOnlySpan<char> fieldType, IDictionary<string, object?>? arguments, Dictionary<string, object?>? metadata, ref SpanPathBuilder pathBuilder, OperationType operationType)
     {
         fieldPath = Helpers.ParseFieldTypeFromPath(fieldPath, fieldType, out var parsedFieldType);
 
@@ -522,7 +518,10 @@ internal static class FieldFactory
 
             if (!segment.Name.IsWhiteSpace())
             {
-                pathBuilder.Append(segment.Name);
+                // A mutation executes once per distinct root response key. Keep that same key
+                // in descendant paths so a captured builder can find the correct ancestor.
+                var useAlias = parentField is null && operationType == OperationType.Mutation && segment.HasAlias;
+                pathBuilder.Append(useAlias ? segment.Alias : segment.Name);
                 var typeToUse = !segment.ParsedType.IsEmpty ? segment.ParsedType : parsedFieldType;
 
                 if (parentField == null)
@@ -587,14 +586,14 @@ internal static class FieldFactory
     /// <summary>
     /// Processes a field segment for complex field creation — root-Dict variant.
     /// </summary>
-    private static FieldDefinition ProcessFieldSegment(Dictionary<string, FieldDefinition> currentFields, SpanSegment segment, IDictionary<string, object?>? arguments, ReadOnlySpan<char> parsedFieldType, ReadOnlySpan<char> fullPath, Dictionary<string, object?>? metadata)
+    private static FieldDefinition ProcessFieldSegment(Dictionary<string, FieldDefinition> currentFields, SpanSegment segment, IDictionary<string, object?>? arguments, ReadOnlySpan<char> parsedFieldType, ReadOnlySpan<char> rootKey, Dictionary<string, object?>? metadata)
     {
-        if (!TryGetRootFieldBySpan(currentFields, segment.Name, out var field, out var segmentKey))
+        if (!TryGetRootFieldBySpan(currentFields, rootKey, out var field, out var segmentKey))
         {
-            return CreateNewField(currentFields, segmentKey, segment, arguments, parsedFieldType, fullPath, metadata);
+            return CreateNewField(currentFields, segmentKey, segment, arguments, parsedFieldType, rootKey, metadata);
         }
 
-        return UpdateExistingField(currentFields, segment, field, arguments, parsedFieldType);
+        return UpdateExistingField(currentFields, segment, field, arguments, parsedFieldType, segmentKey);
     }
 
     /// <summary>
@@ -651,7 +650,7 @@ internal static class FieldFactory
 
     /// <summary>
     /// Creates a new field for complex field processing — root-Dict variant. <paramref name="segmentKey"/>
-    /// is the already-materialized dictionary key for <c>segment.Name</c> (computed once by the
+    /// is the already-materialized dictionary key for the root (computed once by the
     /// caller's failed probe via <see cref="TryGetRootFieldBySpan"/>), reused here for the insert
     /// instead of calling <see cref="ReadOnlySpan{T}.ToString"/> a second time.
     /// </summary>
@@ -690,16 +689,12 @@ internal static class FieldFactory
     /// <summary>
     /// Updates an existing field during complex field processing — root-Dict variant.
     /// </summary>
-    private static FieldDefinition UpdateExistingField(Dictionary<string, FieldDefinition> currentFields, SpanSegment segment, FieldDefinition field, IDictionary<string, object?>? arguments, ReadOnlySpan<char> parsedFieldType)
+    private static FieldDefinition UpdateExistingField(Dictionary<string, FieldDefinition> currentFields, SpanSegment segment, FieldDefinition field, IDictionary<string, object?>? arguments, ReadOnlySpan<char> parsedFieldType, string fieldKey)
     {
         if (!ApplyIntermediateUpdates(segment, field)) return field;
 
         if (arguments?.Count > 0)
         {
-            // field was found via a case-insensitive lookup keyed by this exact string (set at
-            // insertion time in CreateNewField), so reusing it here — rather than re-materializing
-            // segment.Name — both avoids a second allocation and targets the correct existing slot.
-            var fieldKey = field.Name;
             field = currentFields[fieldKey] = field.MergeFieldArguments(arguments);
         }
         ApplyParsedFieldType(field, parsedFieldType);
@@ -750,19 +745,21 @@ internal static class FieldFactory
     /// <summary>
     /// Creates or merges a field definition into the target collection — root-Dict variant.
     /// </summary>
-    internal static FieldDefinition CreateOrMergeField(Dictionary<string, FieldDefinition> fields, FieldDefinition fieldDefinition)
+    internal static FieldDefinition CreateOrMergeField(Dictionary<string, FieldDefinition> fields, FieldDefinition fieldDefinition, string? responseKey = null)
     {
-        // Try to find existing field to merge with
-        var existingField = Helpers.FindExistingField(fields, fieldDefinition);
+        // Name and path fallbacks would collapse distinct aliases of the same mutation.
+        var existingField = responseKey is null
+            ? Helpers.FindExistingField(fields, fieldDefinition)
+            : fields.GetValueOrDefault(responseKey);
         if (existingField != null)
         {
             var mergedField = existingField.MergeFieldArguments(fieldDefinition._arguments);
-            fields[existingField.Name] = mergedField;
+            fields[responseKey ?? existingField.Name] = mergedField;
             return mergedField;
         }
 
         var newField = CloneFieldDefinitionForMerge(fieldDefinition);
-        fields[fieldDefinition.Name] = newField;
+        fields[responseKey ?? fieldDefinition.Name] = newField;
         return newField;
     }
 

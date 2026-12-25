@@ -392,7 +392,8 @@ public sealed class QueryBuilder
         {
             // No builder escapes this overload, so avoid allocating its mutation tracker.
             // FieldFactory preserves the same dotted/typed/aliased path processing.
-            FieldFactory.GetOrAddField(Definition.FieldsInternal, fieldSpan, Constants.DefaultFieldTypeSpan, null);
+            FieldFactory.GetOrAddField(Definition.FieldsInternal, fieldSpan, Constants.DefaultFieldTypeSpan, null,
+                operationType: Definition.OperationType);
         }
         
         // Phase 3: Invalidate caches after field addition
@@ -429,7 +430,8 @@ public sealed class QueryBuilder
         // Use the provided field type. Threads Definition.VariableSink down into the builder (and
         // every nested Action<FieldBuilder> scope it creates) so IncludeIf(Variable)/SkipIf(Variable)
         // called anywhere in the subtree promote into this operation's signature.
-        var builder = FieldBuilder.Create(Definition.FieldsInternal, field, fieldType, arguments, metadata, Definition.VariableSink);
+        var builder = FieldBuilder.Create(Definition.FieldsInternal, field, fieldType, arguments, metadata,
+            Definition.VariableSink, Definition.OperationType);
         fieldBuilder(builder);
 
         QueryMapInstance.UpdateRootMapping(_definition);
@@ -480,7 +482,7 @@ public sealed class QueryBuilder
         {
             // No builder escapes here, so skip its tracker and ancestor chain (see AddFieldFastPath).
             FieldFactory.GetOrAddField(Definition.FieldsInternal, field, Constants.DefaultFieldType,
-                arguments is { Count: > 0 } ? arguments : null, null, metadata);
+                arguments is { Count: > 0 } ? arguments : null, null, metadata, Definition.OperationType);
             QueryMapInstance.UpdateRootMapping(_definition);
             // Phase 3: Invalidate caches after field addition
             InvalidateLookupCaches();
@@ -488,7 +490,7 @@ public sealed class QueryBuilder
         }
 
         var parent = FieldFactory.GetOrAddField(Definition.FieldsInternal, field, Constants.ObjectFieldType,
-            arguments is { Count: > 0 } ? arguments : null, null, metadata);
+            arguments is { Count: > 0 } ? arguments : null, null, metadata, Definition.OperationType);
         foreach (var subField in subFields!)
             FieldBuilder.AddSubField(parent, subField, Definition.VariableSink);
 

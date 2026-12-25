@@ -124,6 +124,9 @@ internal sealed class QueryMap
             return field;
         }
 
+        if (queryDefinition.OperationType == OperationType.Mutation)
+            return FindMutationRoot(queryDefinition.FieldsInternal, rootPath);
+
         foreach (var candidate in queryDefinition.FieldsInternal.Values)
         {
             if (string.Equals(candidate.Alias, rootPath, StringComparison.OrdinalIgnoreCase) ||
@@ -136,7 +139,23 @@ internal sealed class QueryMap
         return null;
     }
 
-    private static string[] BuildPathToNode(FieldDefinition rootField, string nodePath)
+    // Each alias is a distinct write. A bare field name may stand in for an alias only
+    // when there is exactly one matching write and no literal response key takes precedence.
+    internal static FieldDefinition? FindMutationRoot(Dictionary<string, FieldDefinition> fields, ReadOnlySpan<char> segment)
+    {
+        FieldDefinition? byName = null;
+        var ambiguous = false;
+        foreach (var (key, field) in fields)
+        {
+            if (segment.SequenceEqual(key)) return field;
+            if (!segment.SequenceEqual(field.Name)) continue;
+            ambiguous = byName is not null;
+            byName = field;
+        }
+        return ambiguous ? null : byName;
+    }
+
+    internal static string[] BuildPathToNode(FieldDefinition rootField, string nodePath)
     {
         var targetNode = GetTargetNodeName(nodePath);
 

@@ -709,6 +709,25 @@ supported. This path uses reflection on `T` once per call.
 
 Add top-level mutation fields in the order the server should execute them. For example, adding `publishPost` before `archivePost` keeps that order in the rendered mutation. Preserving a subset keeps the operation type and the relative order of those mutation fields.
 
+To call the same mutation twice, give each call a distinct alias. Use the alias to look up a call in `mutation.Definition.Fields` or select it with `Preserve`. These response keys are case-sensitive.
+
+```csharp
+var archive = QueryBuilder.CreateMutationBuilder("ArchivePosts")
+    .AddField("first:archivePost", new Dictionary<string, object?> { ["id"] = 42 }, new[] { "id" })
+    .AddField("second:archivePost", new Dictionary<string, object?> { ["id"] = 17 }, new[] { "id" });
+```
+
+```graphql
+mutation ArchivePosts{
+    first:archivePost(id:42){
+        id
+    }
+    second:archivePost(id:17){
+        id
+    }
+}
+```
+
 <table>
 <tr><th>C#</th><th>GraphQL</th></tr>
 <tr><td>

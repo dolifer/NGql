@@ -102,12 +102,12 @@ internal static class QueryMerger
             switch (strategy)
             {
                 case MergingStrategy.MergeByDefault:
-                    // FieldBuilder.Include may insert a brand-new root key (when no existing
-                    // field shares its Name) — resync the merge index by count on next use rather
-                    // than tracking this path's insertions individually, since MergeByDefault
-                    // never consults FindMergeTarget/the fingerprint index itself.
-                    FieldBuilder.Include(fields, incomingField);
-                    queryMap.SetMapping(queryName, originalFieldKey);
+                    // Mutation roots represent distinct writes, including when the incoming
+                    // fragment was built as a query and stored under the underlying field name.
+                    var responseKey = targetDefinition.OperationType == OperationType.Mutation
+                        ? incomingField._effectiveName : null;
+                    FieldBuilder.Include(fields, incomingField, responseKey);
+                    queryMap.SetMapping(queryName, responseKey ?? originalFieldKey);
                     break;
 
                 case MergingStrategy.NeverMerge:
@@ -205,6 +205,16 @@ internal static class QueryMerger
         Dictionary<string, FieldDefinition> existingFields,
         FieldDefinition incomingField)
     {
+        // A mutation's response key uniquely identifies a write. Looking in the name-based
+        // fingerprint bucket would also match other aliases with identical arguments.
+        if (targetDefinition.OperationType == OperationType.Mutation)
+        {
+            var key = incomingField._effectiveName;
+            return existingFields.TryGetValue(key, out var target) && !target.IsNeverMerge
+                && target.Name == incomingField.Name && FieldDefinitionExtensions.CanMergeFields(target, incomingField)
+                ? (key, target) : null;
+        }
+
         // Deep (subtree) fingerprint — strictly refines the old own-arguments-only fingerprint by
         // also folding in every descendant whose subtree carries an argument anywhere (see
         // FieldDefinitionExtensions.ComputeDeepFingerprint for the full conservatism proof). This is

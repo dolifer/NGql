@@ -28,7 +28,7 @@ public sealed record QueryDefinition(string Name, string Description = "")
     ///     Lazily creates (or returns) the merge-candidate index for this definition's root field
     ///     dictionary. Never shared across <see cref="QueryDefinition"/> instances.
     /// </summary>
-    internal FieldMergeIndex MergeIndex => _mergeIndex ??= new FieldMergeIndex();
+    internal FieldMergeIndex MergeIndex => _mergeIndex ??= new FieldMergeIndex(FieldsInternal.Comparer);
 
     /// <summary>
     /// The name of the query.
@@ -44,20 +44,20 @@ public sealed record QueryDefinition(string Name, string Description = "")
 
     /// <summary>
     ///     The collection of fields related to <see cref="QueryDefinition"/>.
+    ///     Mutation roots are keyed by their case-sensitive response key (alias or field name).
     ///     Exposed read-only: mutating the field set from outside the assembly would desync
     ///     the builder's path index and query map. Fields are added through the
     ///     <see cref="QueryBuilder"/> API; internal code mutates via <see cref="FieldsInternal"/>.
     /// </summary>
     [JsonPropertyName("fields")]
     public IReadOnlyDictionary<string, FieldDefinition> Fields
-        => _fields ??= new(StringComparer.OrdinalIgnoreCase);
+        => FieldsInternal;
 
     /// <summary>
-    ///     Mutable view of <see cref="Fields"/> for internal builder and merge code. Lazily
-    ///     initialized with the same case-insensitive comparer as the public getter.
+    ///     Mutable view of <see cref="Fields"/> for internal builder and merge code.
     /// </summary>
     internal Dictionary<string, FieldDefinition> FieldsInternal
-        => _fields ??= new(StringComparer.OrdinalIgnoreCase);
+        => _fields ??= new(OperationType == OperationType.Mutation ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     ///     The collection of variables related to fields or arguments.

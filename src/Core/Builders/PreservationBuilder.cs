@@ -31,7 +31,8 @@ public sealed class PreservationBuilder
     private PreservationBuilder(QueryBuilder sourceQuery)
     {
         _sourceQuery = sourceQuery ?? throw new ArgumentNullException(nameof(sourceQuery));
-        _pathsToPreserve = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        _pathsToPreserve = new HashSet<string>(sourceQuery.Definition.OperationType == OperationType.Mutation
+            ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>Creates a new <see cref="PreservationBuilder"/> over <paramref name="query"/>.</summary>
@@ -130,8 +131,8 @@ public sealed class PreservationBuilder
     /// </summary>
     /// <remarks>
     /// Unlike <see cref="PreserveAtPath(string, string)"/>, this never falls back to searching
-    /// other roots. <paramref name="root"/> is matched against each root's alias-or-name using
-    /// ordinal case-insensitive comparison. If <paramref name="root"/> does not name an existing
+    /// other roots. Mutation response keys are case-sensitive. Other operations match the
+    /// alias or name case-insensitively. If <paramref name="root"/> does not name an existing
     /// root, or <paramref name="nodePath"/> does not resolve under it, the call is a no-op —
     /// no other root is touched and nothing is retargeted.
     /// </remarks>
@@ -156,7 +157,7 @@ public sealed class PreservationBuilder
         foreach (var rootField in _sourceQuery.Definition.FieldsInternal.Values)
         {
             var rootName = rootField.Alias ?? rootField.Name;
-            if (!string.Equals(rootName, root, StringComparison.OrdinalIgnoreCase))
+            if (!_sourceQuery.Definition.FieldsInternal.Comparer.Equals(rootName, root))
             {
                 continue;
             }
@@ -170,12 +171,17 @@ public sealed class PreservationBuilder
 
     private void PreserveAtPathForRoot(string rootName, string fieldPath, string nodePath, string lastSegment, bool fieldPathHasDot)
     {
-        // rootName always names one of the query's own roots, so GetPathTo resolves it and
-        // returns at least the root segment — no empty-result guard is reachable here.
-        var pathToNode = _sourceQuery.GetPathTo(rootName, nodePath);
-
+        // A mutation alias can also be another included operation's name. Resolve the exact
+        // write directly instead of following the query-name mapping or matching another alias.
+        var definition = _sourceQuery.Definition;
+        var mutationRoot = definition.OperationType == OperationType.Mutation ? definition.FieldsInternal[rootName] : null;
+        var pathToNode = mutationRoot is null
+            ? _sourceQuery.GetPathTo(rootName, nodePath)
+            : QueryMap.BuildPathToNode(mutationRoot, nodePath);
         var fullNodePath = JoinPath(pathToNode, lastSegment);
-        var nodeField = QueryDefinitionExtensions.NavigatePath(_sourceQuery.Definition.Fields, fullNodePath.AsSpan(), out _);
+        var nodeField = mutationRoot is null
+            ? QueryDefinitionExtensions.NavigatePath(definition.Fields, fullNodePath.AsSpan(), out _)
+            : QueryDefinitionExtensions.NavigatePath(mutationRoot.Fields, fullNodePath.AsSpan(rootName.Length + 1), out _);
         if (nodeField is null) return;
         if (!nodeField.HasFields) return;
 
