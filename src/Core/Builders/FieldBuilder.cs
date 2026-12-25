@@ -12,7 +12,12 @@ namespace NGql.Core.Builders;
 /// </summary>
 public sealed partial class FieldBuilder
 {
-    private FieldDefinition _fieldDefinition;
+    private FieldDefinition? _field;
+    private FieldDefinition Current
+    {
+        get => _field ?? MaterializeRoot();
+        set => _field = value;
+    }
 
     // Tracks the enclosing FieldBuilder for nested Action<FieldBuilder> scopes (null for a root
     // builder, e.g. one created via QueryBuilder.AddField or a fragment surface). FieldDefinition
@@ -32,7 +37,7 @@ public sealed partial class FieldBuilder
 
     private FieldBuilder(FieldDefinition fieldDefinition, FieldBuilder? parent = null, SortedSet<Variable>? variableSink = null)
     {
-        _fieldDefinition = fieldDefinition;
+        Current = fieldDefinition;
         if (parent is null) fieldDefinition.EnsureMergeMemoTracker();
         _parent = parent;
         _variableSink = variableSink ?? parent?._variableSink;
@@ -50,7 +55,7 @@ public sealed partial class FieldBuilder
         var ancestor = _parent;
         while (ancestor != null)
         {
-            ancestor._fieldDefinition.ClearMergeMemo();
+            ancestor.Current.ClearMergeMemo();
             ancestor = ancestor._parent;
         }
     }
@@ -63,7 +68,7 @@ public sealed partial class FieldBuilder
     /// <exception cref="ArgumentNullException">Thrown when fieldDefinition is null.</exception>
     public FieldBuilder AddField(FieldDefinition fieldDefinition)
     {
-        AddSubField(_fieldDefinition, fieldDefinition, _variableSink);
+        AddSubField(Current, fieldDefinition, _variableSink);
         return this;
     }
 
@@ -428,9 +433,18 @@ public sealed partial class FieldBuilder
             Helpers.ExtractVariablesFromValue(arguments, _variableSink);
         }
 
+        // The first simple child can stay detached until we know the final response key.
+        if (_field is null && _pendingChild is null && action is null && subFields is null &&
+            fieldName.AsSpan().IsSimpleField())
+        {
+            _pendingChild = Helpers.CreateFieldDefinition(fieldName, fieldType, null, arguments,
+                $"{_rootName}.{fieldName}", metadata);
+            return this;
+        }
+
         var pending = action is null ? null : PrepareField(null, this, fieldName, fieldType, arguments, metadata);
-        var field = pending?._fieldDefinition ??
-            FieldFactory.GetOrAddField(_fieldDefinition, fieldName, fieldType, arguments, _fieldDefinition.Path, metadata);
+        var field = pending?.Current ??
+            FieldFactory.GetOrAddField(Current, fieldName, fieldType, arguments, Current.Path, metadata);
         // FAST PATH: Skip subFields processing if array is null or empty
         if (subFields?.Length > 0)
         {
@@ -446,7 +460,10 @@ public sealed partial class FieldBuilder
             action(pending!);
             pending!.AttachChild();
             if (_configuring)
-                (_nestedCallbacks ??= []).Add(pending);
+            {
+                pending._nextCallback = _nestedCallbacks;
+                _nestedCallbacks = pending;
+            }
             else
                 pending.Bind(_owner);
         }
@@ -580,7 +597,7 @@ public sealed partial class FieldBuilder
     /// Builds and returns the final field definition.
     /// </summary>
     /// <returns>The constructed FieldDefinition.</returns>
-    public FieldDefinition Build() => _fieldDefinition;
+    public FieldDefinition Build() => Current;
 
     /// <summary>
     /// Recursively creates and merges field definitions into the target field collection.
@@ -690,10 +707,10 @@ public sealed partial class FieldBuilder
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(alias);
         if (_owner is not null && _parent is null)
-            _fieldDefinition = _owner.RenameRoot(_fieldDefinition, alias);
+            Current = _owner.RenameRoot(Current, alias);
         else
-            _fieldDefinition._alias = alias;
-        _fieldDefinition.ClearMergeMemo();
+            Current._alias = alias;
+        Current.ClearMergeMemo();
         ClearAncestorMergeMemos();
         _owner?.InvalidateLookupCaches();
 
@@ -707,7 +724,7 @@ public sealed partial class FieldBuilder
     /// <returns>The current FieldBuilder instance for method chaining.</returns>
     public FieldBuilder WithType(string type)
     {
-        _fieldDefinition.ChangeType(type);
+        Current.ChangeType(type);
 
         return this;
     }
@@ -719,9 +736,9 @@ public sealed partial class FieldBuilder
     /// <returns>The current FieldBuilder instance for method chaining.</returns>
     public FieldBuilder WithMetadata(Dictionary<string, object> metadata)
     {
-        var mergedMetadata = Helpers.MergeMetadata(_fieldDefinition._metadata, metadata);
+        var mergedMetadata = Helpers.MergeMetadata(Current._metadata, metadata);
 
-        _fieldDefinition.Metadata = mergedMetadata;
+        Current.Metadata = mergedMetadata;
 
         return this;
     }
@@ -735,10 +752,10 @@ public sealed partial class FieldBuilder
     public FieldBuilder Where(string key, object? value)
     {
         // Keep the field attached to its owner even when a captured builder adds its first argument.
-        _fieldDefinition._arguments ??= new(StringComparer.OrdinalIgnoreCase);
+        Current._arguments ??= new(StringComparer.OrdinalIgnoreCase);
 
         // Determine the final value: merge dictionaries if both are dictionaries, otherwise set/override
-        _fieldDefinition._arguments[key] = _fieldDefinition._arguments.TryGetValue(key, out var existingValue)
+        Current._arguments[key] = Current._arguments.TryGetValue(key, out var existingValue)
             ? (existingValue, value) switch
             {
                 // Both values are dictionaries - merge them recursively
@@ -757,7 +774,7 @@ public sealed partial class FieldBuilder
             Helpers.ExtractVariablesFromValue(value, _variableSink);
         }
 
-        _fieldDefinition.ClearMergeMemo();
+        Current.ClearMergeMemo();
 
         // This field's own memo is cleared above, but a captured, since-detached FieldBuilder (the
         // Action<FieldBuilder> that produced it already returned) means AddFieldCore's own cascading
@@ -797,7 +814,7 @@ public sealed partial class FieldBuilder
         }
         ArgumentNullException.ThrowIfNull(action);
 
-        var fragment = _fieldDefinition.GetOrAddInlineFragment(typeName);
+        var fragment = Current.GetOrAddInlineFragment(typeName);
         PopulateFragmentSurface($"__inline_fragment_{typeName}", fragment.GetOrCreateFieldsStore(),
             ref fragment._fragments, ref fragment._spreadFragments, ref fragment._directives, action, _variableSink);
 
@@ -843,7 +860,7 @@ public sealed partial class FieldBuilder
         var builder = new FieldBuilder(surface, variableSink: variableSink);
         action(builder);
 
-        var final = builder._fieldDefinition;
+        var final = builder.Current;
         fragments = final._fragments;
         spreadFragments = final._spreadFragments;
         directives = final._directives;
@@ -867,7 +884,7 @@ public sealed partial class FieldBuilder
             throw new ArgumentException("Spread fragment name cannot be null or whitespace.", nameof(name));
         }
 
-        _fieldDefinition.AddSpreadFragment(name);
+        Current.AddSpreadFragment(name);
         return this;
     }
 
@@ -979,12 +996,12 @@ public sealed partial class FieldBuilder
     private FieldBuilder AttachDirective(FieldDirective directive, bool promote)
     {
         if (directive.Name is "include" or "skip" && _variableSink is OperationVariables tracked &&
-            _fieldDefinition._directives?.Exists(d => d.Name == directive.Name) == true)
+            Current._directives?.Exists(d => d.Name == directive.Name) == true)
         {
             tracked.MarkReplaced();
         }
 
-        _fieldDefinition.AddDirective(directive);
+        Current.AddDirective(directive);
         InvalidateMergeMemoIfConditional(directive.Name);
 
         if (promote && _variableSink is not null)
@@ -1050,9 +1067,9 @@ public sealed partial class FieldBuilder
             return;
         }
 
-        _fieldDefinition._deepArgumentFingerprint = null;
-        _fieldDefinition._subtreeHasAnyArguments = null;
+        Current._deepArgumentFingerprint = null;
+        Current._subtreeHasAnyArguments = null;
         ClearAncestorMergeMemos();
-        _fieldDefinition.InvalidateMergeIndex();
+        Current.InvalidateMergeIndex();
     }
 }

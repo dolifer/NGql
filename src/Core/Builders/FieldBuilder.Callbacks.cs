@@ -9,12 +9,42 @@ public sealed partial class FieldBuilder
     // after the callback returns so its arguments and children cannot leak into a different write.
     private QueryBuilder? _owner;
     private bool _configuring;
-    private List<FieldBuilder>? _nestedCallbacks;
+    private FieldBuilder? _nestedCallbacks;
+    private FieldBuilder? _nextCallback;
+
+    // Bare root callbacks often extend an existing field. Keep their first child inline until
+    // the action completes, avoiding a temporary parent, merge tracker and child collection.
+    // Any access to Current (including Build, Where or WithAlias) first materializes an isolated
+    // parent, so a callback cannot change a previous selection before choosing its final alias.
+    private readonly string? _rootName;
+    private FieldDefinition? _pendingChild;
+
+    private FieldBuilder(string rootName, OperationVariables variables)
+    {
+        _rootName = rootName;
+        _variableSink = variables;
+        _configuring = true;
+    }
+
+    private FieldDefinition MaterializeRoot()
+    {
+        var root = new FieldDefinition(_rootName!) { Path = _rootName! };
+        root.EnsureMergeMemoTracker();
+        if (_pendingChild is not null)
+        {
+            root._children = new FieldChildren();
+            root._children.Append(_pendingChild);
+            _pendingChild = null;
+        }
+        return _field = root;
+    }
 
     internal static void Configure(QueryBuilder owner, string path, string type,
         SortedDictionary<string, object?>? arguments, Dictionary<string, object?>? metadata, Action<FieldBuilder> action)
     {
-        var builder = PrepareField(owner, null, path, type, arguments, metadata);
+        var builder = arguments is null && metadata is null && type == Constants.DefaultFieldType && path.AsSpan().IsSimpleField()
+            ? new FieldBuilder(path, owner.Definition.VariableSink)
+            : PrepareField(owner, null, path, type, arguments, metadata);
         action(builder);
         if (builder._parent is null)
             builder.AttachRoot(owner);
@@ -40,8 +70,8 @@ public sealed partial class FieldBuilder
                     ? Create(owner!.Definition.FieldsInternal, prefix.ToString(), Constants.ObjectFieldType, null, null,
                         variables, owner.Definition.OperationType)
                     : parent.ResolvePrefix(prefix);
-                if (parent._fieldDefinition.ShouldConvertToObjectType())
-                    parent._fieldDefinition.ChangeType(Constants.ObjectFieldType);
+                if (parent.Current.ShouldConvertToObjectType())
+                    parent.Current.ChangeType(Constants.ObjectFieldType);
             }
 
             FieldFactory.ExtractNextSegment(trimmed[(dot + 1)..], out var leaf, out _);
@@ -51,7 +81,7 @@ public sealed partial class FieldBuilder
             type = leaf.HasParsedType ? leaf.ParsedType.ToString() : parsedType.ToString();
         }
 
-        var parentPath = parent?._fieldDefinition.Path;
+        var parentPath = parent?.Current.Path;
         var fullPath = string.IsNullOrEmpty(parentPath) ? name : $"{parentPath}.{name}";
         var field = Helpers.CreateFieldDefinition(name, type, alias, arguments, fullPath, metadata);
         return new FieldBuilder(field, parent, variables) { _configuring = true };
@@ -59,13 +89,13 @@ public sealed partial class FieldBuilder
 
     private FieldBuilder ResolvePrefix(ReadOnlySpan<char> path)
     {
-        var field = FieldFactory.GetOrAddField(_fieldDefinition, path, Constants.ObjectFieldType,
-            null, _fieldDefinition.Path);
+        var field = FieldFactory.GetOrAddField(Current, path, Constants.ObjectFieldType,
+            null, Current.Path);
         var parent = this;
         if (path.Contains('.'))
         {
             var chain = new List<FieldDefinition>();
-            TryFindAncestors(_fieldDefinition, field, chain);
+            TryFindAncestors(Current, field, chain);
             for (var i = 1; i < chain.Count; i++) parent = new FieldBuilder(chain[i], parent);
         }
         return new FieldBuilder(field, parent);
@@ -75,7 +105,26 @@ public sealed partial class FieldBuilder
     {
         var definition = owner.Definition;
         var fields = definition.FieldsInternal;
-        var field = _fieldDefinition;
+        if (_field is null)
+        {
+            if (!fields.TryGetValue(_rootName!, out var root))
+            {
+                fields.Add(_rootName!, MaterializeRoot());
+                return;
+            }
+            if (!fields.Comparer.Equals(root.Name, _rootName))
+                throw new InvalidOperationException($"Response key '{_rootName}' already belongs to '{root.Name}'.");
+            root.EnsureMergeMemoTracker();
+            if (_pendingChild is not null)
+            {
+                AddOrMerge(root, _pendingChild);
+                root.ClearMergeMemo();
+                _pendingChild = null;
+            }
+            _field = root;
+            return;
+        }
+        var field = _field;
         var mutation = definition.OperationType == OperationType.Mutation;
         var key = field._alias is not null && FieldFactory.UseAliasAsRootKey(fields, definition.OperationType, field.Name, field._alias)
             ? field._alias : field.Name;
@@ -90,13 +139,13 @@ public sealed partial class FieldBuilder
             throw new InvalidOperationException($"Response key '{key}' already belongs to '{existing.Name}'.");
         if (!mutation && field._alias is not null) owner.RenameRoot(existing, field._alias);
         MergeCallback(existing, field);
-        _fieldDefinition = existing;
+        Current = existing;
     }
 
     private void AttachChild()
     {
-        var parent = _parent!._fieldDefinition;
-        _fieldDefinition = AddOrMerge(parent, _fieldDefinition);
+        var parent = _parent!.Current;
+        Current = AddOrMerge(parent, Current);
         ClearAncestorMergeMemos();
     }
 
@@ -106,20 +155,20 @@ public sealed partial class FieldBuilder
     {
         _configuring = false;
         _owner = owner;
-        if (_nestedCallbacks is null) return;
-        foreach (var callback in _nestedCallbacks)
+        while (_nestedCallbacks is { } callback)
         {
+            _nestedCallbacks = callback._nextCallback;
+            callback._nextCallback = null;
             callback.RebindUnder(this);
             callback.Bind(owner);
         }
-        _nestedCallbacks = null;
     }
 
     private void RebindUnder(FieldBuilder ancestor)
     {
         if (!ReferenceEquals(_parent, ancestor)) _parent!.RebindUnder(ancestor);
-        var child = _fieldDefinition;
-        _fieldDefinition = Helpers.FindByOrdinalNameAndAlias(_parent._fieldDefinition._children!, child.Name, child._alias) ?? child;
+        var child = Current;
+        Current = Helpers.FindByOrdinalNameAndAlias(_parent.Current._children!, child.Name, child._alias) ?? child;
     }
 
     private FieldDefinition AddOrMerge(FieldDefinition parent, FieldDefinition child)
