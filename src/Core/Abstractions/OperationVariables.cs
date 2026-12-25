@@ -10,6 +10,13 @@ internal sealed class OperationVariables : SortedSet<Variable>
     // requires a private set. Explicit declarations belong only to the sorted set.
     private object? _promoted;
     private volatile bool _needsPruning;
+    private int _openCallbacks;
+
+    // A callback's selections are not reachable from the operation until it returns, so their
+    // variables would look unused to a read made while it is still running.
+    internal void BeginCallback() => Interlocked.Increment(ref _openCallbacks);
+
+    internal void EndCallback() => Interlocked.Decrement(ref _openCallbacks);
 
     internal void Promote(Variable variable, object? boxed = null)
     {
@@ -56,7 +63,7 @@ internal sealed class OperationVariables : SortedSet<Variable>
     // may still be attached to a temporary builder. Ordinary renders never walk the tree.
     internal void PruneUnused(QueryDefinition definition)
     {
-        if (!_needsPruning) return;
+        if (!_needsPruning || Volatile.Read(ref _openCallbacks) != 0) return;
         var promoted = (HashSet<Variable>)_promoted!;
         lock (promoted)
         {

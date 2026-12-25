@@ -11,6 +11,8 @@ The companion Claude Code Skill is versioned independently — see [`.claude/ski
 ### Changed
 - `QueryDefinition.Fields` now indexes mutation roots by their case-sensitive response key. For `first:archivePost`, use `Fields["first"]`. Unaliased mutation fields still use the field name.
 - Repeated field callbacks reuse existing roots for simple selections. Reading unchanged variables avoids a per-call allocation, and preservation uses the child index on .NET 9 and 10.
+- `System.Text.Json` serialization of the query model no longer writes empty collections (`fields`, `arguments`, `metadata`, `directives`, `inlineFragments`, `spreadFragments`, `namedFragments`), and no longer attaches an empty metadata dictionary to each field. The public properties still return empty collections.
+- When one field is selected under several aliases, `Preserve` by field name keeps only the first alias. Preserve each response key to keep them all.
 
 ### Fixed
 - Top-level mutation fields now render in insertion order. Both `WithAlias()` and `alias:name` keep distinct calls to the same mutation separate, including their arguments and selections. Nested selections retain their usual sorting.
@@ -19,6 +21,11 @@ The companion Claude Code Skill is versioned independently — see [`.claude/ski
 - `PreservationBuilder` keeps the operation type, sibling aliases and variables referenced inside inline fragments. Scoped preservation follows the selected alias even when another field has the same underlying name.
 - Replacing an `@include` or `@skip` condition removes the previous automatic variable declaration when it is no longer used.
 - `dotnet-ngql` preserves the precision of JSON numbers supplied with `--var`, including large integer IDs.
+- An explicit `alias:name` that reuses another field's response key now throws instead of adding to that field or producing a duplicate key.
+- Query field callbacks can extend a selection by its response key, such as an auto-alias like `user_1`.
+- Field callbacks match existing children like path-based `AddField`, so differences in casing or an alias no longer add a second selection.
+- Adding to a preserved alias extends it, and `MergeByFieldPath` prefers the selection with the same response key.
+- Reading the query from inside a field callback no longer drops the declaration of a variable used by that callback.
 
 ## [2.2.0] - 2026-09-20
 

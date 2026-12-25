@@ -42,15 +42,24 @@ public sealed partial class FieldBuilder
     internal static void Configure(QueryBuilder owner, string path, string type,
         SortedDictionary<string, object?>? arguments, Dictionary<string, object?>? metadata, Action<FieldBuilder> action)
     {
+        var variables = owner.Definition.VariableSink;
         var builder = arguments is null && metadata is null && type == Constants.DefaultFieldType && path.AsSpan().IsSimpleField()
-            ? new FieldBuilder(path, owner.Definition.VariableSink)
+            ? new FieldBuilder(path, variables)
             : PrepareField(owner, null, path, type, arguments, metadata);
-        action(builder);
-        if (builder._parent is null)
-            builder.AttachRoot(owner);
-        else
-            builder.AttachChild();
-        builder.Bind(owner);
+        variables.BeginCallback();
+        try
+        {
+            action(builder);
+            if (builder._parent is null)
+                builder.AttachRoot(owner);
+            else
+                builder.AttachChild();
+            builder.Bind(owner);
+        }
+        finally
+        {
+            variables.EndCallback();
+        }
     }
 
     private static FieldBuilder PrepareField(QueryBuilder? owner, FieldBuilder? parent, string path, string type,
@@ -112,8 +121,7 @@ public sealed partial class FieldBuilder
                 fields.Add(_rootName!, MaterializeRoot());
                 return;
             }
-            if (!fields.Comparer.Equals(root.Name, _rootName))
-                throw new InvalidOperationException($"Response key '{_rootName}' already belongs to '{root.Name}'.");
+            EnsureCanMergeRoot(definition.OperationType, fields, root, _rootName!, _rootName!, null);
             root.EnsureMergeMemoTracker();
             if (_pendingChild is not null)
             {
@@ -126,6 +134,7 @@ public sealed partial class FieldBuilder
         }
         var field = _field;
         var mutation = definition.OperationType == OperationType.Mutation;
+        if (field._alias is not null) FieldFactory.EnsureAliasIsFree(fields, field.Name, field._alias);
         var key = field._alias is not null && FieldFactory.UseAliasAsRootKey(fields, definition.OperationType, field.Name, field._alias)
             ? field._alias : field.Name;
         if (key != field.Path) UpdatePath(field, key);
@@ -135,11 +144,21 @@ public sealed partial class FieldBuilder
             return;
         }
 
-        if (!fields.Comparer.Equals(existing.Name, field.Name))
-            throw new InvalidOperationException($"Response key '{key}' already belongs to '{existing.Name}'.");
+        EnsureCanMergeRoot(definition.OperationType, fields, existing, key, field.Name, field._alias);
         if (!mutation && field._alias is not null) owner.RenameRoot(existing, field._alias);
         MergeCallback(existing, field);
         Current = existing;
+    }
+
+    // An unaliased query selection may address an existing root by its response key (e.g. an
+    // auto-alias). Mutation calls execute separately, so theirs must name the field itself.
+    private static void EnsureCanMergeRoot(OperationType operation, Dictionary<string, FieldDefinition> fields,
+        FieldDefinition existing, string key, string name, string? alias)
+    {
+        if (fields.Comparer.Equals(existing.Name, name)) return;
+        if (operation != OperationType.Mutation && alias is null &&
+            fields.Comparer.Equals(existing._effectiveName, name)) return;
+        throw FieldFactory.ResponseKeyConflict(key, existing.Name);
     }
 
     private void AttachChild()
@@ -168,19 +187,26 @@ public sealed partial class FieldBuilder
     {
         if (!ReferenceEquals(_parent, ancestor)) _parent!.RebindUnder(ancestor);
         var child = Current;
-        Current = Helpers.FindByOrdinalNameAndAlias(_parent.Current._children!, child.Name, child._alias) ?? child;
+        Current = FindMergeTarget(_parent.Current._children!, child) ?? child;
     }
+
+    // Mirrors path-based AddField: a node with a selection set routes by name, a leaf by name and alias.
+    private static FieldDefinition? FindMergeTarget(FieldChildren children, FieldDefinition child)
+        => child._alias is null && child._children is { Count: > 0 }
+            ? FieldFactory.FindChildForSelection(children, child.Name, default) ?? children.Find(child.Name)
+            : FieldFactory.FindChildForSelection(children, child.Name, child._alias);
 
     private FieldDefinition AddOrMerge(FieldDefinition parent, FieldDefinition child)
     {
         var children = parent._children ??= new FieldChildren();
-        var existing = Helpers.FindByOrdinalNameAndAlias(children, child.Name, child._alias);
+        var existing = FindMergeTarget(children, child);
         if (existing is null)
         {
             children.Append(child);
             return child;
         }
 
+        existing._alias ??= child._alias;
         MergeCallback(existing, child);
         return existing;
     }

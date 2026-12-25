@@ -509,8 +509,25 @@ internal static class FieldFactory
     internal static bool UseAliasAsRootKey(Dictionary<string, FieldDefinition> roots, OperationType operation,
         ReadOnlySpan<char> name, ReadOnlySpan<char> alias)
         => operation == OperationType.Mutation ||
+           // A projected or merged operation may hold this alias without a name-keyed primary.
+           // Callers have already rejected an alias that belongs to a different field.
+           (TryGetRootFieldBySpan(roots, alias, out var aliased, out _) && alias.SequenceEqual(aliased._alias)) ||
            (TryGetRootFieldBySpan(roots, name, out var first, out _) && first._alias is not null &&
             !alias.SequenceEqual(first._alias));
+
+    // An explicit alias:name must not take over a response key that selects another field.
+    internal static void EnsureAliasIsFree(Dictionary<string, FieldDefinition> roots, ReadOnlySpan<char> name, ReadOnlySpan<char> alias)
+    {
+        if (TryGetRootFieldBySpan(roots, alias, out var owner, out _) &&
+            roots.Comparer.Equals(owner._effectiveName, alias.ToString()) &&
+            !name.Equals(owner.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            throw ResponseKeyConflict(alias, owner.Name);
+        }
+    }
+
+    internal static InvalidOperationException ResponseKeyConflict(ReadOnlySpan<char> key, string owner)
+        => new($"Response key '{key}' already belongs to '{owner}'.");
 
     private static FieldDefinition ProcessComplexFieldSegments(Dictionary<string, FieldDefinition> fieldDefinitions, ReadOnlySpan<char> fieldPath, ReadOnlySpan<char> fieldType, IDictionary<string, object?>? arguments, Dictionary<string, object?>? metadata, ref SpanPathBuilder pathBuilder, OperationType operationType)
     {
@@ -525,6 +542,9 @@ internal static class FieldFactory
 
             if (!segment.Name.IsWhiteSpace())
             {
+                if (parentField is null && segment.HasAlias)
+                    EnsureAliasIsFree(fieldDefinitions, segment.Name, segment.Alias);
+
                 // A mutation executes once per distinct root response key. Keep that same key
                 // in descendant paths so a captured builder can find the correct ancestor.
                 var useAlias = parentField is null && segment.HasAlias &&
@@ -631,30 +651,35 @@ internal static class FieldFactory
     /// </summary>
     private static FieldDefinition? FindExistingSegmentChild(FieldChildren children, SpanSegment segment)
     {
-        var candidate = children.Find(segment.Name);
-        if (candidate is null) return null;
-        if (!segment.IsLastFragment) return candidate;
+        return segment.IsLastFragment
+            ? FindChildForSelection(children, segment.Name, segment.Alias)
+            : children.Find(segment.Name);
+    }
 
-        if (SegmentAliasMatches(segment, candidate)) return candidate;
+    /// <summary>
+    /// Finds the child a selection of <paramref name="name"/> with an optional
+    /// <paramref name="alias"/> (empty when none) merges into.
+    /// </summary>
+    internal static FieldDefinition? FindChildForSelection(FieldChildren children, ReadOnlySpan<char> name, ReadOnlySpan<char> alias)
+    {
+        var candidate = children.Find(name);
+        if (candidate is null) return null;
+        if (AliasMatches(alias, candidate)) return candidate;
 
         foreach (var f in children.AsSpan())
         {
-            if (f.Name.AsSpan().Equals(segment.Name, StringComparison.OrdinalIgnoreCase) && SegmentAliasMatches(segment, f))
+            if (f.Name.AsSpan().Equals(name, StringComparison.OrdinalIgnoreCase) && AliasMatches(alias, f))
                 return f;
         }
         return null;
     }
 
     // An existing child with NO alias yet always matches — it hasn't picked a response-key identity
-    // yet, so this segment either confirms the unaliased identity or (via ApplyIntermediateUpdates)
-    // adopts an incoming alias onto it, exactly like the FIRST time any alias is set on a field.
-    // Once a child HAS an alias, a segment only matches it when the aliases agree — a same-named
-    // segment carrying a DIFFERENT (or absent) alias is a distinct sibling, not the same field.
-    private static bool SegmentAliasMatches(SpanSegment segment, FieldDefinition field)
-        => field._alias is null
-            || (segment.HasAlias
-                ? segment.Alias.Equals(field._alias.AsSpan(), StringComparison.Ordinal)
-                : string.IsNullOrEmpty(field._alias));
+    // yet, so the incoming selection either confirms the unaliased identity or adopts its alias onto
+    // it. Once a child HAS an alias, only the same alias matches: a same-named selection carrying a
+    // DIFFERENT (or absent) alias is a distinct sibling.
+    private static bool AliasMatches(ReadOnlySpan<char> alias, FieldDefinition field)
+        => field._alias is null || alias.Equals(field._alias.AsSpan(), StringComparison.Ordinal);
 
     /// <summary>
     /// Creates a new field for complex field processing — root-Dict variant. <paramref name="segmentKey"/>

@@ -263,6 +263,16 @@ internal static class QueryMerger
             existingFields, incomingField.Name, incomingFingerprint);
         if (candidateKeys is null) return null;
 
+        // Several aliases of one field can be compatible; the same response key wins. A direct
+        // lookup keeps the scan below stopping at its first match.
+        var responseKey = incomingField._effectiveName;
+        if (existingFields.TryGetValue(responseKey, out var sameKey) && !sameKey.IsNeverMerge &&
+            sameKey.Name == incomingField.Name && sameKey._effectiveName == responseKey &&
+            FieldDefinitionExtensions.CanMergeFields(sameKey, incomingField))
+        {
+            return (responseKey, sameKey);
+        }
+
         foreach (var key in candidateKeys)
         {
             if (!existingFields.TryGetValue(key, out var existingField))

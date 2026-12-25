@@ -457,15 +457,24 @@ public sealed partial class FieldBuilder
         // FAST PATH: Skip action processing if null
         if (action != null)
         {
-            action(pending!);
-            pending!.AttachChild();
-            if (_configuring)
+            var variables = _variableSink as OperationVariables;
+            variables?.BeginCallback();
+            try
             {
-                pending._nextCallback = _nestedCallbacks;
-                _nestedCallbacks = pending;
+                action(pending!);
+                pending!.AttachChild();
+                if (_configuring)
+                {
+                    pending._nextCallback = _nestedCallbacks;
+                    _nestedCallbacks = pending;
+                }
+                else
+                    pending.Bind(_owner);
             }
-            else
-                pending.Bind(_owner);
+            finally
+            {
+                variables?.EndCallback();
+            }
         }
 
         // A captured builder can add argument-bearing fields long after its own action unwound
@@ -673,7 +682,7 @@ public sealed partial class FieldBuilder
         ValidateFieldNameSegments(fieldDefinition.Name.AsSpan());
 
         // FieldDefinition._type is always set non-null by every constructor path.
-        FieldFactory.GetOrAddField(parent, fieldDefinition.Name, fieldDefinition._type!, fieldDefinition._arguments, parent.Path, fieldDefinition.Metadata);
+        FieldFactory.GetOrAddField(parent, fieldDefinition.Name, fieldDefinition._type!, fieldDefinition._arguments, parent.Path, fieldDefinition._metadata);
         if (fieldDefinition._arguments is { Count: > 0 } && variableSink is not null)
         {
             Helpers.ExtractVariablesFromValue(fieldDefinition._arguments, variableSink);
@@ -858,12 +867,21 @@ public sealed partial class FieldBuilder
         };
 
         var builder = new FieldBuilder(surface, variableSink: variableSink);
-        action(builder);
+        var variables = variableSink as OperationVariables;
+        variables?.BeginCallback();
+        try
+        {
+            action(builder);
 
-        var final = builder.Current;
-        fragments = final._fragments;
-        spreadFragments = final._spreadFragments;
-        directives = final._directives;
+            var final = builder.Current;
+            fragments = final._fragments;
+            spreadFragments = final._spreadFragments;
+            directives = final._directives;
+        }
+        finally
+        {
+            variables?.EndCallback();
+        }
     }
 
     /// <summary>
