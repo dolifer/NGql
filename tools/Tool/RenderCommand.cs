@@ -43,7 +43,7 @@ internal sealed class RenderCommand : AsyncCommand<RenderCommand.Settings>
         public bool AllowMutations { get; init; }
     }
 
-    public override async Task<int> ExecuteAsync(CommandContext context, Settings s)
+    public override async Task<int> ExecuteAsync(CommandContext context, Settings s, CancellationToken cancellationToken)
     {
         // ── 1. Resolve snippet text ────────────────────────────────────────────────────────
         string snippet;
@@ -56,7 +56,7 @@ internal sealed class RenderCommand : AsyncCommand<RenderCommand.Settings>
                 return ExitCodes.InvalidUsage;
             }
 
-            snippet = await Console.In.ReadToEndAsync();
+            snippet = await Console.In.ReadToEndAsync(cancellationToken);
             sourceLabel = "<stdin>";
         }
         else
@@ -67,7 +67,7 @@ internal sealed class RenderCommand : AsyncCommand<RenderCommand.Settings>
                 return ExitCodes.FileNotFound;
             }
 
-            snippet = await File.ReadAllTextAsync(s.Input);
+            snippet = await File.ReadAllTextAsync(s.Input, cancellationToken);
             sourceLabel = s.Input;
         }
 
@@ -170,23 +170,13 @@ internal sealed class RenderCommand : AsyncCommand<RenderCommand.Settings>
         try
         {
             using var doc = JsonDocument.Parse(raw);
-            return JsonElementToObject(doc.RootElement);
+            // Preserve the original number tokens, including nested values, after the
+            // document is disposed. Converting through double can silently round IDs.
+            return doc.RootElement.Clone();
         }
         catch (JsonException)
         {
             return raw;
         }
     }
-
-    private static object? JsonElementToObject(JsonElement el) => el.ValueKind switch
-    {
-        JsonValueKind.Object => el.EnumerateObject().ToDictionary(p => p.Name, p => JsonElementToObject(p.Value)),
-        JsonValueKind.Array => el.EnumerateArray().Select(JsonElementToObject).ToList(),
-        JsonValueKind.String => el.GetString(),
-        JsonValueKind.Number => el.TryGetInt64(out var l) ? l : el.GetDouble(),
-        JsonValueKind.True => true,
-        JsonValueKind.False => false,
-        // Remaining kinds are Null and Undefined; JsonDocument.Parse never yields Undefined.
-        _ => null,
-    };
 }

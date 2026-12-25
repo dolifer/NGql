@@ -392,7 +392,7 @@ public class MergePerformanceFieldPathIndexTests
         // diverging only at the LEAF — every divergence depth must still correctly separate.
         var root = CreateDefaultBuilder("Root", MergingStrategy.MergeByFieldPath);
 
-        QueryBuilder Shared(string name) =>
+        static QueryBuilder Shared(string name) =>
             CreateDefaultBuilder(name, MergingStrategy.MergeByFieldPath)
                 .AddField("bo", new Dictionary<string, object?> { ["r"] = "R" }, b => b
                     .AddField("entity", new Dictionary<string, object?> { ["e"] = "E" }, e => e

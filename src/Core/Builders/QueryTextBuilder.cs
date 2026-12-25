@@ -330,11 +330,11 @@ internal sealed class QueryTextBuilder
             _stringBuilder.Append(queryDefinition.Name);
         }
 
-        if (queryDefinition._variables?.Count > 0)
+        if (queryDefinition.ActiveVariables is { Count: > 0 } variables)
         {
             _stringBuilder.Append('(');
             bool first = true;
-            foreach (var variable in queryDefinition._variables)
+            foreach (var variable in variables)
             {
                 if (!first)
                 {
@@ -350,7 +350,8 @@ internal sealed class QueryTextBuilder
 
         _stringBuilder.AppendLine("{");
 
-        BuildFieldDefinitions(queryDefinition.FieldsInternal, IndentSize);
+        // GraphQL runs root mutations serially in document order. Nested selections still sort.
+        BuildFieldDefinitions(queryDefinition.FieldsInternal, IndentSize, queryDefinition.OperationType == OperationType.Mutation);
 
         _stringBuilder.Append("}");
 
@@ -389,7 +390,7 @@ internal sealed class QueryTextBuilder
         AddArguments(queryBlock, indent == 0);
         indent += IndentSize;
 
-        AddFields(queryBlock, prevPad, indent);
+        AddFields(queryBlock, prevPad, indent, prefix == "mutation");
     }
 
     private void BuildFieldDefinitions(FieldChildren children, int indent)
@@ -418,11 +419,11 @@ internal sealed class QueryTextBuilder
         }
     }
 
-    private void BuildFieldDefinitions(Dictionary<string, FieldDefinition> fields, int indent)
+    private void BuildFieldDefinitions(Dictionary<string, FieldDefinition> fields, int indent, bool preserveOrder)
     {
         var count = fields.Count;
         if (count == 0) return;
-        if (count == 1)
+        if (count == 1 || preserveOrder)
         {
             foreach (var field in fields.Values) RenderFields(new ReadOnlySpan<FieldDefinition>(in field), indent);
             return;
@@ -823,7 +824,7 @@ internal sealed class QueryTextBuilder
             return nameComparison != 0 ? nameComparison : a.Index.CompareTo(b.Index);
         };
 
-    private void AddFields(QueryBlock queryBlock, string prevPad, int indent = 0)
+    private void AddFields(QueryBlock queryBlock, string prevPad, int indent, bool preserveOrder)
     {
         if (queryBlock.IsEmpty)
         {
@@ -848,7 +849,7 @@ internal sealed class QueryTextBuilder
                 entries[i] = (key, i, field);
             }
 
-            entries.AsSpan(0, count).Sort(BlockFieldComparer);
+            if (!preserveOrder) entries.AsSpan(0, count).Sort(BlockFieldComparer);
 
             for (int i = 0; i < count; i++)
             {
@@ -892,7 +893,7 @@ internal sealed class QueryTextBuilder
 
         if (isRootElement && queryBlock.Arguments.Count == 0 && queryBlock.Variables.Count == 1)
         {
-            var variable = queryBlock.VariablesInternal.Min!;
+            var variable = queryBlock.VariablesInternal.Min;
             variable.Print(_stringBuilder, variable.Name, true);
             _stringBuilder.Append(')');
             return;

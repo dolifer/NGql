@@ -5,7 +5,7 @@ using Xunit;
 namespace NGql.Core.Tests.Issues;
 
 /// <summary>
-/// Regression: <c>FieldBuilder.Where/WithAlias/WithType</c> replace the builder's field with a
+/// Regression: <c>WithAlias</c> and <c>WithType</c> replace the builder's field with a
 /// <c>with</c> record copy. The fragment-surface reflect-back in <c>QueryBuilder.AddFragment</c>
 /// and <c>FieldBuilder.OnType</c> originally read the pre-copy surface, so spread lists or
 /// nested fragment maps first created after such a call were written to the copy and discarded.
@@ -32,7 +32,7 @@ public class FragmentSurfaceStaleCopyTests
     [Fact]
     public void OnType_SpreadAfterWhere_KeepsSpread()
     {
-        // Arrange & Act — Where forces a `with` copy on the inline-fragment surface
+        // Where now initializes arguments in place. A subsequent spread must still survive.
         var query = QueryBuilder.CreateDefaultBuilder("Q")
             .AddFragment("Card", "User", f => f.AddField("id"))
             .AddField("nodes", n => n.OnType("User", r => r
@@ -41,7 +41,7 @@ public class FragmentSurfaceStaleCopyTests
 
         // Assert
         query.ToString().Should().Contain("...Card",
-            "spreads recorded after a with-copying builder call must reach the inline fragment");
+            "spreads recorded after Where must reach the inline fragment");
     }
 
     [Fact]

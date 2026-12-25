@@ -362,7 +362,7 @@ public sealed class QueryBuilder
         // is silently dropped, exactly as before this parameter was threaded through.
         List<FieldDirective>? discardedDirectives = null;
         FieldBuilder.PopulateFragmentSurface($"__named_fragment_{name}", fragment.GetOrCreateFieldsStore(),
-            ref fragment._fragments, ref fragment._spreadFragments, ref discardedDirectives, build, Definition.Variables);
+            ref fragment._fragments, ref fragment._spreadFragments, ref discardedDirectives, build, Definition.VariableSink);
 
         return this;
     }
@@ -423,13 +423,13 @@ public sealed class QueryBuilder
         // FAST PATH: Only extract variables if arguments has content
         if (arguments?.Count > 0)
         {
-            Helpers.ExtractVariablesFromValue(arguments, Definition.Variables);
+            Helpers.ExtractVariablesFromValue(arguments, Definition.VariableSink);
         }
 
-        // Use the provided field type. Threads Definition.Variables down into the builder (and
+        // Use the provided field type. Threads Definition.VariableSink down into the builder (and
         // every nested Action<FieldBuilder> scope it creates) so IncludeIf(Variable)/SkipIf(Variable)
         // called anywhere in the subtree promote into this operation's signature.
-        var builder = FieldBuilder.Create(Definition.FieldsInternal, field, fieldType, arguments, metadata, Definition.Variables);
+        var builder = FieldBuilder.Create(Definition.FieldsInternal, field, fieldType, arguments, metadata, Definition.VariableSink);
         fieldBuilder(builder);
 
         QueryMapInstance.UpdateRootMapping(_definition);
@@ -474,7 +474,7 @@ public sealed class QueryBuilder
         var hasSubFields = subFields is { Length: > 0 };
 
         if (arguments is { Count: > 0 })
-            Helpers.ExtractVariablesFromValue(arguments, Definition.Variables);
+            Helpers.ExtractVariablesFromValue(arguments, Definition.VariableSink);
 
         if (!hasSubFields)
         {
@@ -490,7 +490,7 @@ public sealed class QueryBuilder
         var parent = FieldFactory.GetOrAddField(Definition.FieldsInternal, field, Constants.ObjectFieldType,
             arguments is { Count: > 0 } ? arguments : null, null, metadata);
         foreach (var subField in subFields!)
-            FieldBuilder.AddSubField(parent, subField);
+            FieldBuilder.AddSubField(parent, subField, Definition.VariableSink);
 
         QueryMapInstance.UpdateRootMapping(_definition);
         // Phase 3: Invalidate caches after field addition

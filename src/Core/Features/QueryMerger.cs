@@ -75,18 +75,10 @@ internal static class QueryMerger
 
     private static void MergeVariables(QueryDefinition targetDefinition, in QueryDefinition incomingQuery)
     {
-        var incomingVars = incomingQuery._variables;
+        var incomingVars = incomingQuery.ActiveVariables;
         if (incomingVars is null || incomingVars.Count == 0) return;
 
-        var targetVars = targetDefinition._variables;
-        if (targetVars is null)
-        {
-            targetDefinition.Variables = new SortedSet<Variable>(incomingVars);
-            return;
-        }
-
-        foreach (var v in incomingVars)
-            targetVars.Add(v);
+        targetDefinition.VariableSink.MergeFrom(incomingVars);
     }
 
     /// <summary>

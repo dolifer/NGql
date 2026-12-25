@@ -63,7 +63,7 @@ public sealed class FieldBuilder
     /// <exception cref="ArgumentNullException">Thrown when fieldDefinition is null.</exception>
     public FieldBuilder AddField(FieldDefinition fieldDefinition)
     {
-        AddSubField(_fieldDefinition, fieldDefinition);
+        AddSubField(_fieldDefinition, fieldDefinition, _variableSink);
         return this;
     }
 
@@ -424,6 +424,10 @@ public sealed class FieldBuilder
         ValidateFieldNameSegments(fieldName.AsSpan());
         var fieldType = type ?? Constants.DefaultFieldType;
         var field = FieldFactory.GetOrAddField(_fieldDefinition, fieldName, fieldType, arguments, _fieldDefinition.Path, metadata);
+        if (arguments is { Count: > 0 } && _variableSink is not null)
+        {
+            Helpers.ExtractVariablesFromValue(arguments, _variableSink);
+        }
 
         // FAST PATH: Skip subFields processing if array is null or empty
         if (subFields?.Length > 0)
@@ -647,7 +651,7 @@ public sealed class FieldBuilder
 
     // Shared with QueryBuilder's sub-field overloads, which add children without exposing a
     // builder and so need neither a FieldBuilder nor the merge tracker its constructor creates.
-    internal static void AddSubField(FieldDefinition parent, FieldDefinition fieldDefinition)
+    internal static void AddSubField(FieldDefinition parent, FieldDefinition fieldDefinition, SortedSet<Variable>? variableSink)
     {
         ArgumentNullException.ThrowIfNull(fieldDefinition);
         // Dotted names are valid here — they are expanded into nested fields by FieldFactory,
@@ -656,6 +660,10 @@ public sealed class FieldBuilder
 
         // FieldDefinition._type is always set non-null by every constructor path.
         FieldFactory.GetOrAddField(parent, fieldDefinition.Name, fieldDefinition._type!, fieldDefinition._arguments, parent.Path, fieldDefinition.Metadata);
+        if (fieldDefinition._arguments is { Count: > 0 } && variableSink is not null)
+        {
+            Helpers.ExtractVariablesFromValue(fieldDefinition._arguments, variableSink);
+        }
     }
 
     private static void ValidateFieldNameSegments(ReadOnlySpan<char> fieldName)
@@ -722,16 +730,8 @@ public sealed class FieldBuilder
     /// <returns>The current FieldBuilder instance for method chaining.</returns>
     public FieldBuilder Where(string key, object? value)
     {
-        // Ensure that _arguments exist (lazy initialization)
-        if (_fieldDefinition._arguments is null)
-        {
-            _fieldDefinition = _fieldDefinition with
-            {
-                _arguments = new(StringComparer.OrdinalIgnoreCase),
-                _deepArgumentFingerprint = null,
-                _subtreeHasAnyArguments = null,
-            };
-        }
+        // Keep the field attached to its owner even when a captured builder adds its first argument.
+        _fieldDefinition._arguments ??= new(StringComparer.OrdinalIgnoreCase);
 
         // Determine the final value: merge dictionaries if both are dictionaries, otherwise set/override
         _fieldDefinition._arguments[key] = _fieldDefinition._arguments.TryGetValue(key, out var existingValue)
@@ -746,10 +746,14 @@ public sealed class FieldBuilder
             }
             : value; // Key doesn't exist - set the value
 
-        // Mutating arguments in place (above) invalidates any memoized fingerprint on this field —
-        // including the case where _arguments already existed and only its contents changed.
-        _fieldDefinition._deepArgumentFingerprint = null;
-        _fieldDefinition._subtreeHasAnyArguments = null;
+        if (_variableSink is not null)
+        {
+            if (existingValue is not null && _variableSink is OperationVariables variables)
+                variables.MarkReplaced();
+            Helpers.ExtractVariablesFromValue(value, _variableSink);
+        }
+
+        _fieldDefinition.ClearMergeMemo();
 
         // This field's own memo is cleared above, but a captured, since-detached FieldBuilder (the
         // Action<FieldBuilder> that produced it already returned) means AddFieldCore's own cascading
@@ -758,8 +762,6 @@ public sealed class FieldBuilder
         // has this field in its merge-relevant subtree, so their memoized deep fingerprints are
         // equally stale and must be cleared explicitly here.
         ClearAncestorMergeMemos();
-
-        _fieldDefinition.InvalidateMergeIndex();
 
         return this;
     }
@@ -806,7 +808,7 @@ public sealed class FieldBuilder
     /// </summary>
     /// <remarks>
     /// The final state is read from the builder's CURRENT field definition, not the original
-    /// surface: fluent calls like <see cref="Where"/>/<see cref="WithAlias"/>/<see cref="WithType"/>
+    /// surface: fluent calls like <see cref="WithAlias"/>/<see cref="WithType"/>
     /// replace the definition with a <c>with</c> record copy, so maps first created after such
     /// a call exist only on the copy. The <c>_children</c> store needs no reflect-back — it is
     /// created non-null up front and `with` copies carry the same reference.
@@ -970,13 +972,24 @@ public sealed class FieldBuilder
             throw new ArgumentException("Directive name cannot consist only of '@' characters.", nameof(name));
         }
 
-        if (arguments?.Count > 0 && _variableSink is not null)
+        return AttachDirective(new FieldDirective(normalizedName, arguments), promote: true);
+    }
+
+    private FieldBuilder AttachDirective(FieldDirective directive, bool promote)
+    {
+        if (directive.Name is "include" or "skip" && _variableSink is OperationVariables tracked &&
+            _fieldDefinition._directives?.Exists(d => d.Name == directive.Name) == true)
         {
-            Helpers.ExtractVariablesFromValue(arguments, _variableSink);
+            tracked.MarkReplaced();
         }
 
-        _fieldDefinition.AddDirective(new FieldDirective(normalizedName, arguments));
-        InvalidateMergeMemoIfConditional(normalizedName);
+        _fieldDefinition.AddDirective(directive);
+        InvalidateMergeMemoIfConditional(directive.Name);
+
+        if (promote && _variableSink is not null)
+        {
+            Helpers.ExtractVariablesFromValue(directive.Arguments, _variableSink);
+        }
         return this;
     }
 
@@ -1003,16 +1016,12 @@ public sealed class FieldBuilder
         {
             ["if"] = new Variable(name, "Boolean!"),
         };
-        _fieldDefinition.AddDirective(new FieldDirective(directiveName, arguments));
-        InvalidateMergeMemoIfConditional(directiveName);
-        return this;
+        return AttachDirective(new FieldDirective(directiveName, arguments), promote: false);
     }
 
     // Shared helper for the Variable-typed IncludeIf/SkipIf overloads — validates that the
     // variable's declared type reduces to a Boolean per the GraphQL spec's requirement for the
-    // `if` argument of @include/@skip, attaches the directive, and — unlike AddIfDirective(string,
-    // string) — promotes the variable into the owning operation's signature via the same
-    // Helpers.ExtractVariablesFromValue path field-argument Variables already use.
+    // `if` argument, attaches the directive, and promotes the variable into the operation signature.
     private FieldBuilder AddIfDirective(string directiveName, Variable condition)
     {
         if (!IsBooleanType(condition.Type))
@@ -1026,18 +1035,7 @@ public sealed class FieldBuilder
         {
             ["if"] = condition,
         };
-        _fieldDefinition.AddDirective(new FieldDirective(directiveName, arguments));
-        InvalidateMergeMemoIfConditional(directiveName);
-
-        // Same promotion path field-argument Variables already use (Helpers.ExtractVariablesFromValue
-        // adds the Variable to the set, deduping via Variable's value equality) rather than a
-        // parallel mechanism.
-        if (_variableSink is not null)
-        {
-            Helpers.ExtractVariablesFromValue(condition, _variableSink);
-        }
-
-        return this;
+        return AttachDirective(new FieldDirective(directiveName, arguments), promote: true);
     }
 
     private static bool IsBooleanType(string type)

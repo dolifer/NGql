@@ -78,8 +78,8 @@ Then `/ngql:ngql build me a query for…` from any project. Two channels — `ng
 ## Quick Start
 
 > All sample output blocks below are pasted verbatim from `QueryBuilder.ToString()`.
-> Field order follows insertion-independent canonical sorting (alphabetical, with aliased
-> duplicates appended after the un-aliased one).
+> Top-level mutation fields render in the order you add them. Other selections sort
+> alphabetically, with aliased duplicates following the unaliased field.
 
 ### 1. Build a Simple Query
 
@@ -705,7 +705,9 @@ supported. This path uses reflection on `T` once per call.
 
 ## Mutations and Subscriptions
 
-`QueryBuilder.CreateMutationBuilder(name)` and `QueryBuilder.CreateSubscriptionBuilder(name)` expose the same fluent surface as queries — `AddField`, `Include`, variables, merging and preservation all work the same way. Only the operation keyword differs.
+`QueryBuilder.CreateMutationBuilder(name)` and `QueryBuilder.CreateSubscriptionBuilder(name)` support the same fluent methods as queries, including `AddField`, `Include`, merging and preservation.
+
+Add top-level mutation fields in the order the server should execute them. For example, adding `publishPost` before `archivePost` keeps that order in the rendered mutation. Preserving a subset keeps the operation type and the relative order of those mutation fields.
 
 <table>
 <tr><th>C#</th><th>GraphQL</th></tr>

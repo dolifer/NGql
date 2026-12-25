@@ -24,7 +24,8 @@ internal static class Helpers
 
         if (value is Variable variable)
         {
-            variables.Add(variable);
+            if (variables is OperationVariables operation) operation.Promote(variable);
+            else variables.Add(variable);
             return;
         }
 

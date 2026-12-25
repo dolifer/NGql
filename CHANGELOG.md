@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 The companion Claude Code Skill is versioned independently — see [`.claude/skills/ngql-local/CHANGELOG.md`](.claude/skills/ngql-local/CHANGELOG.md).
 
+## [Unreleased]
+
+### Fixed
+- Top-level mutation fields now render in insertion order so the server executes writes in the requested sequence. Nested selections retain their usual sorting.
+- The first `Where` on a field retains both its filter and child selections, regardless of call order. Variables in nested field arguments appear in the operation signature.
+- `PreservationBuilder` keeps the operation type, sibling aliases and variables referenced inside inline fragments.
+- Replacing an `@include` or `@skip` condition removes the previous automatic variable declaration when it is no longer used.
+- `dotnet-ngql` preserves the precision of JSON numbers supplied with `--var`, including large integer IDs.
+
 ## [2.2.0] - 2026-09-20
 
 ### Added

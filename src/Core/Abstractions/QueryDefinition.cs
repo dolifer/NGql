@@ -12,7 +12,7 @@ namespace NGql.Core.Abstractions;
 public sealed record QueryDefinition(string Name, string Description = "")
 {
     internal Dictionary<string, FieldDefinition>? _fields;
-    internal SortedSet<Variable>? _variables;
+    internal OperationVariables? _variables;
     internal Dictionary<string, object?>? _metadata;
     internal Dictionary<string, NamedFragmentDefinition>? _namedFragments;
 
@@ -63,10 +63,19 @@ public sealed record QueryDefinition(string Name, string Description = "")
     ///     The collection of variables related to fields or arguments.
     /// </summary>
     [JsonIgnore]
-    public SortedSet<Variable> Variables
+    public SortedSet<Variable> Variables => ActiveVariables ?? VariableSink;
+
+    // Builders may be between replacing a condition and adding another use of the same
+    // variable. Reconcile declarations only when they are read, rendered or exported.
+    internal OperationVariables VariableSink => _variables ??= new OperationVariables();
+
+    internal OperationVariables? ActiveVariables
     {
-        get => _variables ??= new();
-        internal set => _variables = value;
+        get
+        {
+            _variables?.PruneUnused(this);
+            return _variables;
+        }
     }
 
     /// <summary>

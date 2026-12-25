@@ -417,10 +417,10 @@ internal static class FieldFactory
             return field;
         }
 
-        if (!isLastSegment) return PromoteIntermediateChildToObject(field!);
+        if (!isLastSegment) return PromoteIntermediateChildToObject(field);
         // FieldBuilder normalizes empty argument dictionaries to null upstream, so a
         // non-null `arguments` here always has Count > 0.
-        return arguments is null ? field! : MergeArgumentsIntoExistingChild(children, segment, field!, arguments);
+        return arguments is null ? field : MergeArgumentsIntoExistingChild(children, segment, field, arguments);
     }
 
     // ProcessDottedFieldFastPath handles the args-null case before reaching here, and
