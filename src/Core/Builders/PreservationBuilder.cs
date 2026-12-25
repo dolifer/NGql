@@ -120,7 +120,7 @@ public sealed class PreservationBuilder
 
         foreach (var rootField in _sourceQuery.Definition.FieldsInternal.Values)
         {
-            PreserveAtPathForRoot(rootField.Alias ?? rootField.Name, fieldPath, nodePath, lastSegment, fieldPathHasDot);
+            PreserveAtPathForRoot(rootField, fieldPath, nodePath, lastSegment, fieldPathHasDot);
         }
         return this;
     }
@@ -162,26 +162,25 @@ public sealed class PreservationBuilder
                 continue;
             }
 
-            PreserveAtPathForRoot(rootName, fieldPath, nodePath, lastSegment, fieldPathHasDot);
+            PreserveAtPathForRoot(rootField, fieldPath, nodePath, lastSegment, fieldPathHasDot);
             break;
         }
 
         return this;
     }
 
-    private void PreserveAtPathForRoot(string rootName, string fieldPath, string nodePath, string lastSegment, bool fieldPathHasDot)
+    private void PreserveAtPathForRoot(Abstractions.FieldDefinition root, string fieldPath, string nodePath, string lastSegment, bool fieldPathHasDot)
     {
-        // A mutation alias can also be another included operation's name. Resolve the exact
-        // write directly instead of following the query-name mapping or matching another alias.
-        var definition = _sourceQuery.Definition;
-        var mutationRoot = definition.OperationType == OperationType.Mutation ? definition.FieldsInternal[rootName] : null;
-        var pathToNode = mutationRoot is null
-            ? _sourceQuery.GetPathTo(rootName, nodePath)
-            : QueryMap.BuildPathToNode(mutationRoot, nodePath);
+        // A response key can also be another field's storage key or an included operation's
+        // name. Navigate directly from the selected root in these ambiguous cases.
+        var rootName = root._effectiveName;
+        var pathToNode = _sourceQuery.Definition.OperationType == OperationType.Mutation
+            ? QueryMap.BuildPathToNode(root, nodePath)
+            : _sourceQuery.GetPathTo(rootName, nodePath);
+        if (pathToNode.Length == 0 || pathToNode[0] != rootName)
+            pathToNode = QueryMap.BuildPathToNode(root, nodePath);
         var fullNodePath = JoinPath(pathToNode, lastSegment);
-        var nodeField = mutationRoot is null
-            ? QueryDefinitionExtensions.NavigatePath(definition.Fields, fullNodePath.AsSpan(), out _)
-            : QueryDefinitionExtensions.NavigatePath(mutationRoot.Fields, fullNodePath.AsSpan(rootName.Length + 1), out _);
+        var nodeField = QueryDefinitionExtensions.NavigatePath(root.Fields, fullNodePath.AsSpan(rootName.Length + 1), out _);
         if (nodeField is null) return;
         if (!nodeField.HasFields) return;
 

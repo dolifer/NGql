@@ -37,11 +37,12 @@ internal sealed class QueryMap
     /// <param name="definition">The query definition to update mapping for</param>
     public void UpdateRootMapping(QueryDefinition definition)
     {
-        if (definition.Fields.Count > 0)
+        var fields = definition.FieldsInternal;
+        if (fields.Count > 0)
         {
             // Keep existing root mapping if it exists and points to a valid field
             if (_mappings.TryGetValue(definition.Name, out var existingPath) &&
-                definition.Fields.ContainsKey(existingPath))
+                fields.ContainsKey(existingPath))
             {
                 return; // Keep the existing valid mapping
             }
@@ -49,7 +50,7 @@ internal sealed class QueryMap
             // If we don't have a valid mapping, use the first field. Iterate the concrete
             // dictionary via its struct enumerator; going through the read-only interface would
             // box the enumerator and allocate on every build.
-            using var enumerator = definition.FieldsInternal.GetEnumerator();
+            using var enumerator = fields.GetEnumerator();
             if (enumerator.MoveNext())
             {
                 _mappings[definition.Name] = enumerator.Current.Value._effectiveName;

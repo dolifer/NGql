@@ -210,16 +210,26 @@ internal static class PreserveExtensions
 
     private static FieldDefinition? FindChildByNameOrAlias(FieldChildren children, ReadOnlySpan<char> segment)
     {
-        // Prefer the response key, but retain lookup by the original name for aliased fields.
+#if NET9_0_OR_GREATER
+        // Wide selections already have a name index. Only trust a hit whose current
+        // response key is the name itself. .NET 8 would allocate a string to probe it.
+        if (children.Find(segment) is { _alias: null } plain && segment.SequenceEqual(plain.Name)) return plain;
+#endif
+        // A later response key may match exactly, even after a case-insensitive hit.
+        FieldDefinition? byResponseKey = null;
         FieldDefinition? byName = null;
         foreach (var field in children.AsSpan())
         {
-            if (segment.Equals((field.Alias ?? field.Name).AsSpan(), StringComparison.OrdinalIgnoreCase))
-                return field;
-            if (segment.Equals(field.Name.AsSpan(), StringComparison.OrdinalIgnoreCase))
-                byName ??= field;
+            var key = field._effectiveName.AsSpan();
+            if (segment.Equals(key, StringComparison.OrdinalIgnoreCase))
+            {
+                if (segment.SequenceEqual(key)) return field;
+                byResponseKey ??= field;
+            }
+            else if (field._alias is not null && byName is null && segment.Equals(field.Name.AsSpan(), StringComparison.OrdinalIgnoreCase))
+                byName = field;
         }
-        return byName;
+        return byResponseKey ?? byName;
     }
 
     private static FieldDefinition GetOrAddTargetChild(Dictionary<string, FieldDefinition> target, string fieldKey, FieldDefinition source)
@@ -283,22 +293,30 @@ internal static class PreserveExtensions
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static KeyValuePair<string, FieldDefinition>? FindFieldByNameOrAlias(IReadOnlyDictionary<string, FieldDefinition>? fields, ReadOnlySpan<char> nameOrAlias)
     {
-        foreach (var kvp in fields!)
+        // PreserveAtPath uses the returned key to construct a path for Build(). A child
+        // name alone cannot distinguish two aliases of the same underlying field.
+        if (fields is FieldChildren children)
         {
-            if (MatchesKeyNameOrAlias(kvp, nameOrAlias))
-            {
-                return kvp;
-            }
+            var child = FindChildByNameOrAlias(children, nameOrAlias);
+            return child is null ? null : new KeyValuePair<string, FieldDefinition>(child._effectiveName, child);
         }
 
-        return null;
-    }
+        KeyValuePair<string, FieldDefinition>? fallback = null;
+        foreach (var kvp in fields!)
+        {
+            var field = kvp.Value;
+            if (nameOrAlias.Equals(field._effectiveName.AsSpan(), StringComparison.OrdinalIgnoreCase))
+                return kvp;
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool MatchesKeyNameOrAlias(KeyValuePair<string, FieldDefinition> kvp, ReadOnlySpan<char> nameOrAlias)
-        => nameOrAlias.Equals(kvp.Key.AsSpan(), StringComparison.OrdinalIgnoreCase)
-        || nameOrAlias.Equals(kvp.Value.Name.AsSpan(), StringComparison.OrdinalIgnoreCase)
-        || (!string.IsNullOrEmpty(kvp.Value.Alias) && nameOrAlias.Equals(kvp.Value.Alias.AsSpan(), StringComparison.OrdinalIgnoreCase));
+            // A dictionary key can be an aliased root's original name. A later root
+            // with that response key wins over the backwards-compatible name lookup.
+            if (fallback is null && (nameOrAlias.Equals(kvp.Key.AsSpan(), StringComparison.OrdinalIgnoreCase)
+                || (field._alias is not null && nameOrAlias.Equals(field.Name.AsSpan(), StringComparison.OrdinalIgnoreCase))))
+                fallback = kvp;
+        }
+
+        return fallback;
+    }
 
     // Named fragments are stored separately from their spreads. Visit each definition once,
     // even when it is spread in several places or the spreads form a cycle.
