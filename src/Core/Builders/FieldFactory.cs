@@ -20,20 +20,19 @@ internal static class FieldFactory
     {
         var fieldType = type.IsEmpty ? Constants.DefaultFieldTypeSpan : type;
 
-        // FAST PATH: Simple field name
-        if (fieldPath.IsSimpleField())
+        // A path insertion must be atomic for callers sharing this root dictionary.
+        // FieldChildren protects individual writes, but not lazy child creation or the
+        // lookup followed by an append. Independent dictionaries can still run in parallel.
+        lock (fieldDefinitions)
         {
-            return fieldDefinitions.GetOrAddSimpleField(fieldPath, fieldType, arguments, parentPath, metadata);
-        }
+            if (fieldPath.IsSimpleField())
+                return fieldDefinitions.GetOrAddSimpleField(fieldPath, fieldType, arguments, parentPath, metadata);
 
-        // MEDIUM PATH: Dotted field
-        if (fieldPath.IsDottedField())
-        {
-            return GetOrAddDottedField(fieldDefinitions, fieldPath, fieldType, arguments, parentPath, metadata);
-        }
+            if (fieldPath.IsDottedField())
+                return GetOrAddDottedField(fieldDefinitions, fieldPath, fieldType, arguments, parentPath, metadata);
 
-        // SLOW PATH: Complex field processing
-        return GetOrAddComplexField(fieldDefinitions, fieldPath, fieldType, arguments, metadata, operationType);
+            return GetOrAddComplexField(fieldDefinitions, fieldPath, fieldType, arguments, metadata, operationType);
+        }
     }
 
     /// <summary>
