@@ -5,17 +5,14 @@ using Xunit;
 namespace NGql.Core.Tests.Issues;
 
 /// <summary>
-/// Regression: <c>WithAlias</c> and <c>WithType</c> replace the builder's field with a
-/// <c>with</c> record copy. The fragment-surface reflect-back in <c>QueryBuilder.AddFragment</c>
-/// and <c>FieldBuilder.OnType</c> originally read the pre-copy surface, so spread lists or
-/// nested fragment maps first created after such a call were written to the copy and discarded.
+/// Fragment maps and spreads created after a fluent builder call must survive the callback.
+/// Earlier implementations copied the field and discarded collections added to the copy.
 /// </summary>
 public class FragmentSurfaceStaleCopyTests
 {
     [Fact]
     public void AddFragment_SpreadAfterWithAlias_KeepsSpread()
     {
-        // Arrange & Act — WithAlias forces a `with` copy before SpreadFragment runs
         var query = QueryBuilder.CreateDefaultBuilder("Q")
             .AddFragment("Audit", "User", f => f.AddField("updatedAt"))
             .AddFragment("Card", "User", f => f
@@ -26,7 +23,7 @@ public class FragmentSurfaceStaleCopyTests
 
         // Assert
         query.ToString().Should().Contain("...Audit",
-            "spreads recorded after a with-copying builder call must reach the fragment");
+            "spreads recorded after WithAlias must reach the fragment");
     }
 
     [Fact]
@@ -47,7 +44,6 @@ public class FragmentSurfaceStaleCopyTests
     [Fact]
     public void AddFragment_NestedOnTypeAfterWithType_KeepsNestedFragment()
     {
-        // Arrange & Act — nested inline-fragment map created after a with-copy
         var query = QueryBuilder.CreateDefaultBuilder("Q")
             .AddFragment("Card", "Node", f => f
                 .AddField("id")
@@ -57,6 +53,6 @@ public class FragmentSurfaceStaleCopyTests
 
         // Assert
         query.ToString().Should().Contain("... on User",
-            "nested fragments recorded after a with-copying builder call must reach the fragment");
+            "nested fragments recorded after WithType must reach the fragment");
     }
 }

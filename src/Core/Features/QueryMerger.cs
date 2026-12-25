@@ -96,16 +96,26 @@ internal static class QueryMerger
         var fields = targetDefinition.FieldsInternal;
         var strategy = GetEffectiveMergingStrategy(rootStrategy, incomingQuery.MergingStrategy);
         var queryName = incomingQuery.Name;
+        // Preserve sibling aliases selected together in one query. Independent queries may
+        // still merge compatible fields by path, even when their root aliases differ.
+        Dictionary<string, int>? aliasCounts = null;
+        if (strategy == MergingStrategy.MergeByFieldPath && targetDefinition.OperationType == OperationType.Query
+            && incomingQuery.FieldsInternal.Count > 1)
+        {
+            foreach (var field in incomingQuery.FieldsInternal.Values)
+            {
+                if (field._alias is null) continue;
+                aliasCounts ??= new(StringComparer.Ordinal);
+                aliasCounts[field.Name] = aliasCounts.GetValueOrDefault(field.Name) + 1;
+            }
+        }
 
         foreach (var (originalFieldKey, incomingField) in incomingQuery.FieldsInternal)
         {
             switch (strategy)
             {
                 case MergingStrategy.MergeByDefault:
-                    // Mutation roots represent distinct writes, including when the incoming
-                    // fragment was built as a query and stored under the underlying field name.
-                    var responseKey = targetDefinition.OperationType == OperationType.Mutation
-                        ? incomingField._effectiveName : null;
+                    var responseKey = GetDefaultResponseKey(targetDefinition, incomingField);
                     FieldBuilder.Include(fields, incomingField, responseKey);
                     queryMap.SetMapping(queryName, responseKey ?? originalFieldKey);
                     break;
@@ -115,7 +125,8 @@ internal static class QueryMerger
                     break;
 
                 case MergingStrategy.MergeByFieldPath:
-                    ApplyMergeByFieldPath(targetDefinition, originalFieldKey, incomingField, queryMap, queryName);
+                    var siblingAlias = aliasCounts?.GetValueOrDefault(incomingField.Name) > 1;
+                    ApplyMergeByFieldPath(targetDefinition, originalFieldKey, incomingField, queryMap, queryName, siblingAlias);
                     break;
 
                 default:
@@ -124,15 +135,32 @@ internal static class QueryMerger
         }
     }
 
+    private static string? GetDefaultResponseKey(QueryDefinition target, FieldDefinition incoming)
+    {
+        if (target.OperationType == OperationType.Mutation) return incoming._effectiveName;
+        if (incoming._alias is not { } alias) return null;
+
+        // Keep the first query alias addressable by the field name. Route subsequent
+        // aliases by their response keys so the path fallback cannot merge them together.
+        var fields = target.FieldsInternal;
+        if (fields.TryGetValue(alias, out var byAlias) && byAlias._alias == alias && byAlias.Name == incoming.Name)
+            return alias;
+        if (!FieldFactory.UseAliasAsRootKey(fields, target.OperationType, incoming.Name, alias)) return null;
+        if (byAlias is not null)
+            throw new InvalidOperationException($"Response key '{alias}' already belongs to '{byAlias.Name}'.");
+        return alias;
+    }
+
     private static void ApplyMergeByFieldPath(
         QueryDefinition targetDefinition,
         string originalFieldKey,
         FieldDefinition incomingField,
         QueryMap queryMap,
-        string queryName)
+        string queryName,
+        bool siblingAlias)
     {
         var fields = targetDefinition.FieldsInternal;
-        var mergeTarget = FindMergeTarget(targetDefinition, fields, incomingField);
+        var mergeTarget = FindMergeTarget(targetDefinition, fields, incomingField, siblingAlias);
 
         if (mergeTarget == null)
         {
@@ -203,7 +231,8 @@ internal static class QueryMerger
     private static (string Key, FieldDefinition Field)? FindMergeTarget(
         QueryDefinition targetDefinition,
         Dictionary<string, FieldDefinition> existingFields,
-        FieldDefinition incomingField)
+        FieldDefinition incomingField,
+        bool siblingAlias)
     {
         // A mutation's response key uniquely identifies a write. Looking in the name-based
         // fingerprint bucket would also match other aliases with identical arguments.
@@ -239,7 +268,7 @@ internal static class QueryMerger
             if (!existingFields.TryGetValue(key, out var existingField))
                 continue;
 
-            if (existingField.IsNeverMerge)
+            if (existingField.IsNeverMerge || (siblingAlias && existingField._alias != incomingField._alias))
                 continue;
 
             // CanMergeFields remains the sole source of truth — the fingerprint match above is a

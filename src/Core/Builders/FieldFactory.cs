@@ -504,6 +504,14 @@ internal static class FieldFactory
         }
     }
 
+    // A query's first alias remains addressable by name. Additional explicit aliases are
+    // separate selections. Mutations always use the response key, including the first write.
+    internal static bool UseAliasAsRootKey(Dictionary<string, FieldDefinition> roots, OperationType operation,
+        ReadOnlySpan<char> name, ReadOnlySpan<char> alias)
+        => operation == OperationType.Mutation ||
+           (TryGetRootFieldBySpan(roots, name, out var first, out _) && first._alias is not null &&
+            !alias.SequenceEqual(first._alias));
+
     private static FieldDefinition ProcessComplexFieldSegments(Dictionary<string, FieldDefinition> fieldDefinitions, ReadOnlySpan<char> fieldPath, ReadOnlySpan<char> fieldType, IDictionary<string, object?>? arguments, Dictionary<string, object?>? metadata, ref SpanPathBuilder pathBuilder, OperationType operationType)
     {
         fieldPath = Helpers.ParseFieldTypeFromPath(fieldPath, fieldType, out var parsedFieldType);
@@ -519,7 +527,8 @@ internal static class FieldFactory
             {
                 // A mutation executes once per distinct root response key. Keep that same key
                 // in descendant paths so a captured builder can find the correct ancestor.
-                var useAlias = parentField is null && operationType == OperationType.Mutation && segment.HasAlias;
+                var useAlias = parentField is null && segment.HasAlias &&
+                    UseAliasAsRootKey(fieldDefinitions, operationType, segment.Name, segment.Alias);
                 pathBuilder.Append(useAlias ? segment.Alias : segment.Name);
                 var typeToUse = !segment.ParsedType.IsEmpty ? segment.ParsedType : parsedFieldType;
 
@@ -815,7 +824,7 @@ internal static class FieldFactory
         segment = new SpanSegment(segmentSpan, ReadOnlySpan<char>.Empty, isLastSegment, ReadOnlySpan<char>.Empty);
     }
 
-    private static void ExtractNextSegment(ReadOnlySpan<char> fieldPath, out SpanSegment segment, out ReadOnlySpan<char> remaining)
+    internal static void ExtractNextSegment(ReadOnlySpan<char> fieldPath, out SpanSegment segment, out ReadOnlySpan<char> remaining)
     {
         var nextDot = fieldPath.IndexOf('.');
         var isLastFragment = nextDot == -1;

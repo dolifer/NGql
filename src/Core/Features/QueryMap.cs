@@ -15,6 +15,14 @@ internal sealed class QueryMap
     /// </summary>
     public void SetMapping(string queryName, string fieldKey) => _mappings[queryName] = fieldKey;
 
+    internal void RenameRoot(string oldKey, string newKey)
+    {
+        foreach (var (name, key) in _mappings)
+        {
+            if (key == oldKey) _mappings[name] = newKey;
+        }
+    }
+
     /// <summary>
     /// Gets the mapped path for a query name or returns the original name if no mapping exists.
     /// </summary>

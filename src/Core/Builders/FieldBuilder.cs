@@ -10,7 +10,7 @@ namespace NGql.Core.Builders;
 /// nested fields, configure a parent field's type/arguments/metadata, or compose
 /// sub-trees without leaving the outer chain.
 /// </summary>
-public sealed class FieldBuilder
+public sealed partial class FieldBuilder
 {
     private FieldDefinition _fieldDefinition;
 
@@ -423,12 +423,14 @@ public sealed class FieldBuilder
     {
         ValidateFieldNameSegments(fieldName.AsSpan());
         var fieldType = type ?? Constants.DefaultFieldType;
-        var field = FieldFactory.GetOrAddField(_fieldDefinition, fieldName, fieldType, arguments, _fieldDefinition.Path, metadata);
         if (arguments is { Count: > 0 } && _variableSink is not null)
         {
             Helpers.ExtractVariablesFromValue(arguments, _variableSink);
         }
 
+        var pending = action is null ? null : PrepareField(null, this, fieldName, fieldType, arguments, metadata);
+        var field = pending?._fieldDefinition ??
+            FieldFactory.GetOrAddField(_fieldDefinition, fieldName, fieldType, arguments, _fieldDefinition.Path, metadata);
         // FAST PATH: Skip subFields processing if array is null or empty
         if (subFields?.Length > 0)
         {
@@ -441,18 +443,12 @@ public sealed class FieldBuilder
         // FAST PATH: Skip action processing if null
         if (action != null)
         {
-            var fieldBuilder = new FieldBuilder(field, this);
-            action(fieldBuilder);
-            // GetOrAddField above already added `field` as a child of _fieldDefinition,
-            // so _fieldDefinition._children is non-null at this point. Replace by REFERENCE (not
-            // by Name) so a same-named/different-alias sibling already in _children is never
-            // mistaken for `field`'s own slot.
-            _fieldDefinition._children!.ReplaceReference(field, fieldBuilder._fieldDefinition);
-
-            // The action may have mutated arguments anywhere in field's subtree (nested Where()/
-            // AddField calls), which GetOrAddField above could not have anticipated. _fieldDefinition
-            // is field's parent, so its memoized deep fingerprint — if any — is now stale too.
-            _fieldDefinition.ClearMergeMemo();
+            action(pending!);
+            pending!.AttachChild();
+            if (_configuring)
+                (_nestedCallbacks ??= []).Add(pending);
+            else
+                pending.Bind(_owner);
         }
 
         // A captured builder can add argument-bearing fields long after its own action unwound
@@ -692,7 +688,14 @@ public sealed class FieldBuilder
     /// <returns>The current FieldBuilder instance for method chaining.</returns>
     public FieldBuilder WithAlias(string alias)
     {
-        _fieldDefinition = _fieldDefinition with { Alias = alias };
+        ArgumentException.ThrowIfNullOrWhiteSpace(alias);
+        if (_owner is not null && _parent is null)
+            _fieldDefinition = _owner.RenameRoot(_fieldDefinition, alias);
+        else
+            _fieldDefinition._alias = alias;
+        _fieldDefinition.ClearMergeMemo();
+        ClearAncestorMergeMemos();
+        _owner?.InvalidateLookupCaches();
 
         return this;
     }
@@ -704,7 +707,7 @@ public sealed class FieldBuilder
     /// <returns>The current FieldBuilder instance for method chaining.</returns>
     public FieldBuilder WithType(string type)
     {
-        _fieldDefinition = _fieldDefinition with { Type = type };
+        _fieldDefinition.ChangeType(type);
 
         return this;
     }
@@ -808,11 +811,8 @@ public sealed class FieldBuilder
     /// <see cref="QueryBuilder.AddFragment"/> so the aliasing rules live in one place.
     /// </summary>
     /// <remarks>
-    /// The final state is read from the builder's CURRENT field definition, not the original
-    /// surface: fluent calls like <see cref="WithAlias"/>/<see cref="WithType"/>
-    /// replace the definition with a <c>with</c> record copy, so maps first created after such
-    /// a call exist only on the copy. The <c>_children</c> store needs no reflect-back — it is
-    /// created non-null up front and `with` copies carry the same reference.
+    /// The child store is shared from the start. Fragment maps and directives may first be
+    /// allocated inside the callback, so the caller receives those collections on return.
     /// <para>
     /// <paramref name="directives"/> writes back <c>IncludeIf</c>/<c>SkipIf</c>/<c>Directive</c>
     /// calls made directly on the lambda's top-level builder into the caller's own directive store

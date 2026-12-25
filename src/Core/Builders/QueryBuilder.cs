@@ -427,13 +427,8 @@ public sealed class QueryBuilder
             Helpers.ExtractVariablesFromValue(arguments, Definition.VariableSink);
         }
 
-        // Use the provided field type. Threads Definition.VariableSink down into the builder (and
-        // every nested Action<FieldBuilder> scope it creates) so IncludeIf(Variable)/SkipIf(Variable)
-        // called anywhere in the subtree promote into this operation's signature.
-        var builder = FieldBuilder.Create(Definition.FieldsInternal, field, fieldType, arguments, metadata,
-            Definition.VariableSink, Definition.OperationType);
-        fieldBuilder(builder);
-
+        FieldBuilder.Configure(this, field, fieldType, arguments, metadata, fieldBuilder);
+        InvalidateLookupCaches();
         QueryMapInstance.UpdateRootMapping(_definition);
         return this;
     }
@@ -533,9 +528,39 @@ public sealed class QueryBuilder
     /// Phase 3 optimization: Invalidates both path and field lookup caches.
     /// Called after any modification to Definition.Fields to ensure cache consistency.
     /// </summary>
-    private void InvalidateLookupCaches()
+    internal void InvalidateLookupCaches()
     {
         _pathIndex?.Clear();
+    }
+
+    // A retained root builder may be renamed after later writes have been appended. Keep its
+    // original position in the same dictionary and discard indexes keyed by the old name.
+    internal FieldDefinition RenameRoot(FieldDefinition field, string alias)
+    {
+        var oldKey = field._effectiveName;
+        if (oldKey == alias) return field;
+        var fields = _definition.FieldsInternal;
+        // Only the first query alias stays under the field name. Its response key is
+        // therefore not necessarily in the dictionary's Keys when checking collisions.
+        var keepNameKey = _definition.OperationType != OperationType.Mutation &&
+            fields.TryGetValue(field.Name, out var primary) && primary._effectiveName == oldKey;
+        field = fields[keepNameKey ? field.Name : oldKey];
+        if (fields.Values.Any(other => other._effectiveName == alias) ||
+            (!keepNameKey && fields.TryGetValue(alias, out var occupied) && !ReferenceEquals(occupied, field)))
+            throw new InvalidOperationException($"Response key '{alias}' is already in use.");
+
+        if (!keepNameKey)
+        {
+            var ordered = fields.ToArray();
+            fields.Clear();
+            foreach (var (key, value) in ordered)
+                fields.Add(ReferenceEquals(value, field) ? alias : key, value);
+            _definition._mergeIndex = null;
+            FieldBuilder.UpdatePath(field, alias);
+        }
+        field._alias = alias;
+        QueryMapInstance.RenameRoot(oldKey, alias);
+        return field;
     }
 
     /// <summary>

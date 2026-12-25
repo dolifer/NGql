@@ -12,8 +12,8 @@ The companion Claude Code Skill is versioned independently — see [`.claude/ski
 - `QueryDefinition.Fields` now indexes mutation roots by their case-sensitive response key. For `first:archivePost`, use `Fields["first"]`. Unaliased mutation fields still use the field name.
 
 ### Fixed
+- Top-level mutation fields now render in insertion order. Both `WithAlias()` and `alias:name` keep distinct calls to the same mutation separate, including their arguments and selections. Nested selections retain their usual sorting.
 - Concurrent `FieldFactory.GetOrAddField` calls on the same root dictionary now serialize lookup and insertion, preventing duplicate children, lost fields and dictionary corruption.
-- Top-level mutation fields now render in insertion order. Distinct aliases of the same mutation keep separate arguments and selections, so each requested write reaches the server. Nested selections retain their usual sorting.
 - The first `Where` on a field retains both its filter and child selections, regardless of call order. Variables in nested field arguments appear in the operation signature.
 - `PreservationBuilder` keeps the operation type, sibling aliases and variables referenced inside inline fragments.
 - Replacing an `@include` or `@skip` condition removes the previous automatic variable declaration when it is no longer used.

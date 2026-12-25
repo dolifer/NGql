@@ -87,7 +87,7 @@ public sealed record FieldDefinition
                 ? null
                 : new OptionalState(fragments, spreadFragments, directives, metadata);
     }
-    internal string Path { get; init; } = string.Empty;
+    internal string Path { get; set; } = string.Empty;
 
     /// <summary>
     /// Cached result of "does this field's subtree contain any arguments?".
@@ -144,6 +144,12 @@ public sealed record FieldDefinition
 
     private CachedBoolean _isArray;
     private CachedBoolean _isNullable;
+
+    internal void ChangeType(string? type)
+    {
+        _type = type;
+        _isArray = _isNullable = CachedBoolean.Unknown;
+    }
 
     private enum CachedBoolean : byte
     {

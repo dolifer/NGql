@@ -1,3 +1,4 @@
 QueryBuilder.CreateMutationBuilder("ArchivePosts")
     .AddField("first:archivePost", new Dictionary<string, object?> { ["id"] = 42 }, new[] { "id" })
-    .AddField("second:archivePost", new Dictionary<string, object?> { ["id"] = 17 }, new[] { "id" })
+    .AddField("archivePost", new Dictionary<string, object?> { ["id"] = 17 },
+        field => field.WithAlias("second").AddField("id"))
