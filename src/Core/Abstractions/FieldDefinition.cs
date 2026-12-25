@@ -259,9 +259,13 @@ public sealed record FieldDefinition
     /// <summary>
     ///     The collection of fields related to <see cref="FieldDefinition"/>.
     /// </summary>
-    [JsonPropertyName("fields")]
+    [JsonIgnore]
     public IReadOnlyDictionary<string, FieldDefinition> Fields
         => _children ?? EmptyReadOnlyFields;
+
+    [JsonInclude, JsonPropertyName("fields"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyDictionary<string, FieldDefinition>? SerializedFields
+        => SerializedCollection.NonEmpty(_children);
 
     private static readonly IReadOnlyDictionary<string, InlineFragmentDefinition> EmptyReadOnlyFragments
         = new Dictionary<string, InlineFragmentDefinition>();
@@ -277,9 +281,13 @@ public sealed record FieldDefinition
     /// for the builder-side API. Multiple <c>OnType</c> calls for the same type name merge
     /// into one fragment definition.
     /// </remarks>
-    [JsonPropertyName("inlineFragments")]
+    [JsonIgnore]
     public IReadOnlyDictionary<string, InlineFragmentDefinition> InlineFragments
         => (IReadOnlyDictionary<string, InlineFragmentDefinition>?)_fragments ?? EmptyReadOnlyFragments;
+
+    [JsonInclude, JsonPropertyName("inlineFragments"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyDictionary<string, InlineFragmentDefinition>? SerializedInlineFragments
+        => SerializedCollection.NonEmpty(_fragments);
 
     private static readonly IReadOnlyList<string> EmptyReadOnlySpreadFragments = Array.Empty<string>();
 
@@ -299,9 +307,13 @@ public sealed record FieldDefinition
     /// Spreads are not validated against <see cref="QueryDefinition.NamedFragments"/> — an
     /// undeclared spread renders verbatim and the server rejects it. NGql is schemaless.
     /// </remarks>
-    [JsonPropertyName("spreadFragments")]
+    [JsonIgnore]
     public IReadOnlyList<string> SpreadFragments
         => (IReadOnlyList<string>?)_spreadFragments ?? EmptyReadOnlySpreadFragments;
+
+    [JsonInclude, JsonPropertyName("spreadFragments"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyList<string>? SerializedSpreadFragments
+        => SerializedCollection.NonEmpty(_spreadFragments);
 
     /// <summary>
     /// Append a fragment-spread reference to this field's selection set. No-ops when the
@@ -339,9 +351,13 @@ public sealed record FieldDefinition
     /// <see cref="NGql.Core.Builders.FieldBuilder.Directive(string, System.Collections.Generic.Dictionary{string, object?})"/>
     /// for the builder-side API.
     /// </remarks>
-    [JsonPropertyName("directives")]
+    [JsonIgnore]
     public IReadOnlyList<FieldDirective> Directives
         => (IReadOnlyList<FieldDirective>?)_directives ?? EmptyReadOnlyDirectives;
+
+    [JsonInclude, JsonPropertyName("directives"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyList<FieldDirective>? SerializedDirectives
+        => SerializedCollection.NonEmpty(_directives);
 
     /// <summary>
     /// Gets a value indicating whether this field carries any directives. Unlike reading
@@ -379,9 +395,13 @@ public sealed record FieldDefinition
     /// Sorted, case-insensitive view of the field's GraphQL arguments. Returns an empty
     /// dictionary (never null) when the field has no arguments.
     /// </summary>
-    [JsonPropertyName("arguments")]
+    [JsonIgnore]
     public IReadOnlyDictionary<string, object?> Arguments
         => _arguments ?? EmptyReadOnlyArguments;
+
+    [JsonInclude, JsonPropertyName("arguments"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyDictionary<string, object?>? SerializedArguments
+        => SerializedCollection.NonEmpty(_arguments);
 
     /// <summary>
     /// Metadata associated with the field definition.
@@ -395,7 +415,7 @@ public sealed record FieldDefinition
     /// walking large trees just to test for metadata, check <see cref="HasMetadata"/> first —
     /// it allocates nothing.
     /// </remarks>
-    [JsonPropertyName("metadata")]
+    [JsonIgnore]
     public Dictionary<string, object?> Metadata
     {
         get
@@ -410,6 +430,11 @@ public sealed record FieldDefinition
         }
         set => SetMetadata(value);
     }
+
+    // Serializing through the public getter would attach an empty dictionary to every field.
+    [JsonInclude, JsonPropertyName("metadata"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyDictionary<string, object?>? SerializedMetadata
+        => SerializedCollection.NonEmpty(_metadata);
 
     private void SetMetadata(Dictionary<string, object?>? metadata)
         => ReplaceOptional(static (current, value) => OptionalState.Create(current?.Fragments, current?.SpreadFragments, current?.Directives, value), metadata);

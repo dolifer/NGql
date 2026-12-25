@@ -66,9 +66,13 @@ public sealed record NamedFragmentDefinition
     /// <summary>
     /// Fields selected by this fragment.
     /// </summary>
-    [JsonPropertyName("fields")]
+    [JsonIgnore]
     public IReadOnlyDictionary<string, FieldDefinition> Fields
         => (IReadOnlyDictionary<string, FieldDefinition>?)_fields ?? EmptyFields;
+
+    [JsonInclude, JsonPropertyName("fields"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyDictionary<string, FieldDefinition>? SerializedFields
+        => SerializedCollection.NonEmpty(_fields);
 
     /// <summary>
     /// Get-or-add the underlying <see cref="FieldChildren"/> store. Internal so the builder
@@ -81,17 +85,25 @@ public sealed record NamedFragmentDefinition
     /// Inline fragments inside this named fragment's selection set. Useful when the fragment's
     /// fields themselves return union/interface types that need further narrowing.
     /// </summary>
-    [JsonPropertyName("inlineFragments")]
+    [JsonIgnore]
     public IReadOnlyDictionary<string, InlineFragmentDefinition> InlineFragments
         => (IReadOnlyDictionary<string, InlineFragmentDefinition>?)_fragments ?? EmptyFragments;
+
+    [JsonInclude, JsonPropertyName("inlineFragments"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyDictionary<string, InlineFragmentDefinition>? SerializedInlineFragments
+        => SerializedCollection.NonEmpty(_fragments);
 
     /// <summary>
     /// Names of other <see cref="NamedFragmentDefinition"/>s spread inside this fragment's
     /// selection set. See <see cref="FieldDefinition.SpreadFragments"/> for the contract.
     /// </summary>
-    [JsonPropertyName("spreadFragments")]
+    [JsonIgnore]
     public IReadOnlyList<string> SpreadFragments
         => (IReadOnlyList<string>?)_spreadFragments ?? EmptySpreadFragments;
+
+    [JsonInclude, JsonPropertyName("spreadFragments"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyList<string>? SerializedSpreadFragments
+        => SerializedCollection.NonEmpty(_spreadFragments);
 
     private static readonly IReadOnlyDictionary<string, FieldDefinition> EmptyFields = new Dictionary<string, FieldDefinition>();
     private static readonly IReadOnlyDictionary<string, InlineFragmentDefinition> EmptyFragments = new Dictionary<string, InlineFragmentDefinition>();

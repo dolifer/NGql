@@ -49,9 +49,13 @@ public sealed record QueryDefinition(string Name, string Description = "")
     ///     the builder's path index and query map. Fields are added through the
     ///     <see cref="QueryBuilder"/> API; internal code mutates via <see cref="FieldsInternal"/>.
     /// </summary>
-    [JsonPropertyName("fields")]
+    [JsonIgnore]
     public IReadOnlyDictionary<string, FieldDefinition> Fields
         => FieldsInternal;
+
+    [JsonInclude, JsonPropertyName("fields"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyDictionary<string, FieldDefinition>? SerializedFields
+        => SerializedCollection.NonEmpty(_fields);
 
     /// <summary>
     ///     Mutable view of <see cref="Fields"/> for internal builder and merge code.
@@ -88,8 +92,12 @@ public sealed record QueryDefinition(string Name, string Description = "")
     /// supported. Metadata is attached through <see cref="QueryBuilder.WithMetadata"/>;
     /// internal code mutates via <see cref="MetadataInternal"/>.
     /// </summary>
-    [JsonPropertyName("metadata")]
+    [JsonIgnore]
     public IReadOnlyDictionary<string, object?> Metadata => _metadata ??= [];
+
+    [JsonInclude, JsonPropertyName("metadata"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyDictionary<string, object?>? SerializedMetadata
+        => SerializedCollection.NonEmpty(_metadata);
 
     /// <summary>
     ///     Mutable view of <see cref="Metadata"/> for internal builder and preservation code.
@@ -107,9 +115,13 @@ public sealed record QueryDefinition(string Name, string Description = "")
     ///     spread points at a declared fragment — undeclared spreads render as <c>...Name</c>
     ///     and the server rejects them with a clear error. This keeps NGql schemaless.
     /// </remarks>
-    [JsonPropertyName("namedFragments")]
+    [JsonIgnore]
     public IReadOnlyDictionary<string, NamedFragmentDefinition> NamedFragments
         => (IReadOnlyDictionary<string, NamedFragmentDefinition>?)_namedFragments ?? EmptyNamedFragments;
+
+    [JsonInclude, JsonPropertyName("namedFragments"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyDictionary<string, NamedFragmentDefinition>? SerializedNamedFragments
+        => SerializedCollection.NonEmpty(_namedFragments);
 
     private static readonly IReadOnlyDictionary<string, NamedFragmentDefinition> EmptyNamedFragments
         = new Dictionary<string, NamedFragmentDefinition>();

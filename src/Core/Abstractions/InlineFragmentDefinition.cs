@@ -47,9 +47,13 @@ public sealed record InlineFragmentDefinition
     /// <summary>
     /// Fields selected when the parent value's runtime type is <see cref="TypeName"/>.
     /// </summary>
-    [JsonPropertyName("fields")]
+    [JsonIgnore]
     public IReadOnlyDictionary<string, FieldDefinition> Fields
         => (IReadOnlyDictionary<string, FieldDefinition>?)_fields ?? EmptyFields;
+
+    [JsonInclude, JsonPropertyName("fields"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyDictionary<string, FieldDefinition>? SerializedFields
+        => SerializedCollection.NonEmpty(_fields);
 
     /// <summary>
     /// Get-or-add the underlying <see cref="FieldChildren"/> store. Internal so the builder
@@ -62,18 +66,26 @@ public sealed record InlineFragmentDefinition
     /// Nested inline fragments inside this fragment's selection set. Useful when the fragment's
     /// fields themselves return union/interface types that need further narrowing.
     /// </summary>
-    [JsonPropertyName("inlineFragments")]
+    [JsonIgnore]
     public IReadOnlyDictionary<string, InlineFragmentDefinition> InlineFragments
         => (IReadOnlyDictionary<string, InlineFragmentDefinition>?)_fragments ?? EmptyFragments;
+
+    [JsonInclude, JsonPropertyName("inlineFragments"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyDictionary<string, InlineFragmentDefinition>? SerializedInlineFragments
+        => SerializedCollection.NonEmpty(_fragments);
 
     /// <summary>
     /// Names of <see cref="NamedFragmentDefinition"/>s spread into this inline fragment's
     /// selection set. See <see cref="FieldDefinition.SpreadFragments"/> for the contract; this
     /// property mirrors it.
     /// </summary>
-    [JsonPropertyName("spreadFragments")]
+    [JsonIgnore]
     public IReadOnlyList<string> SpreadFragments
         => (IReadOnlyList<string>?)_spreadFragments ?? EmptySpreadFragments;
+
+    [JsonInclude, JsonPropertyName("spreadFragments"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyList<string>? SerializedSpreadFragments
+        => SerializedCollection.NonEmpty(_spreadFragments);
 
     /// <summary>
     /// Directives attached to this inline fragment, in the order they were added. Rendered after
@@ -88,9 +100,13 @@ public sealed record InlineFragmentDefinition
     /// lambda — the same directive API fields expose, attaching to the fragment itself rather than
     /// its parent field.
     /// </remarks>
-    [JsonPropertyName("directives")]
+    [JsonIgnore]
     public IReadOnlyList<FieldDirective> Directives
         => (IReadOnlyList<FieldDirective>?)_directives ?? EmptyDirectives;
+
+    [JsonInclude, JsonPropertyName("directives"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyList<FieldDirective>? SerializedDirectives
+        => SerializedCollection.NonEmpty(_directives);
 
     /// <summary>
     /// Gets a value indicating whether this inline fragment carries any directives. Unlike reading
