@@ -178,6 +178,14 @@ public sealed record QueryDefinition(string Name, string Description = "")
     [JsonIgnore]
     internal OperationType OperationType { get; set; } = OperationType.Query;
 
+    /// <summary>
+    /// Returns a SHA-256 hash of the query structure: operation, fields, aliases, types, arguments,
+    /// directives, fragments, variables and metadata. Queries built the same way hash the same.
+    /// The bytes may change between library versions, so do not persist them.
+    /// </summary>
+    /// <remarks>Metadata and argument objects of other types are serialized with System.Text.Json.</remarks>
+    public byte[] ComputeHash() => Features.QueryHasher.Hash(this);
+
     /// <inheritdoc cref="QueryBlock.ToString()"/>
     public override string ToString()
     {
