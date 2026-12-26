@@ -33,8 +33,10 @@ internal static class QueryMerger
         // Named fragments are operation-scoped, not field-scoped: merge them even when the incoming
         // query declares nothing but fragments (an unusual but valid shape — the renderer emits
         // declared-but-unused fragment definitions).
-        // An incoming field or fragment can replace an argument or conditional directive.
-        targetDefinition._variables?.MarkReplaced();
+        // Re-checking variable use walks the whole operation, so only ask for it when this merge can
+        // overwrite an argument or a conditional directive.
+        if (targetDefinition._variables is { } variables && CanOverwrite(targetDefinition, incomingQuery))
+            variables.MarkReplaced();
         MergeNamedFragments(targetDefinition, incomingQuery);
         MergeVariables(targetDefinition, incomingQuery);
 
@@ -47,6 +49,35 @@ internal static class QueryMerger
         {
             queryMap.UpdateRootMapping(targetDefinition);
         }
+    }
+
+    // A default merge overwrites same-named fields. Field-path merging requires equal arguments
+    // first, but merges fragment bodies without that check.
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3267:Loops should be simplified using LINQ",
+        Justification = "Runs on every Include; LINQ would allocate an enumerator and a delegate.")]
+    private static bool CanOverwrite(QueryDefinition target, QueryDefinition incoming)
+    {
+        if (GetEffectiveMergingStrategy(target.MergingStrategy, incoming.MergingStrategy) == MergingStrategy.MergeByDefault ||
+            incoming._namedFragments is { Count: > 0 })
+            return true;
+
+        if (incoming._fields is null) return false;
+        foreach (var field in incoming._fields.Values)
+        {
+            if (HasInlineFragments(field)) return true;
+        }
+        return false;
+    }
+
+    private static bool HasInlineFragments(FieldDefinition field)
+    {
+        if (field._fragments is { Count: > 0 }) return true;
+        if (field._children is null) return false;
+        foreach (var child in field._children.AsSpan())
+        {
+            if (HasInlineFragments(child)) return true;
+        }
+        return false;
     }
 
     /// <summary>
