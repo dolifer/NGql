@@ -90,8 +90,8 @@ internal sealed class QueryHasher
             foreach (var (_, fragment) in namedFragments)
             {
                 _writer.WriteStartObject();
-                _writer.WriteString("n", fragment.Name);
-                _writer.WriteString("on", fragment.OnType);
+                _writer.WriteString("n"u8, fragment.Name);
+                _writer.WriteString("on"u8, fragment.OnType);
                 WriteSelections(fragment._fields, fragment._fragments, fragment._spreadFragments);
                 _writer.WriteEndObject();
             }
@@ -105,13 +105,13 @@ internal sealed class QueryHasher
     private void WriteField(FieldDefinition field)
     {
         _writer.WriteStartObject();
-        _writer.WriteString("n", field.Name);
-        if (field._type is { } type) _writer.WriteString("t", type);
-        if (field._alias is { } alias) _writer.WriteString("a", alias);
-        if (field._arguments is { Count: > 0 } arguments) WriteProperty("g", arguments);
+        _writer.WriteString("n"u8, field.Name);
+        if (field._type is { } type) _writer.WriteString("t"u8, type);
+        if (field._alias is { } alias) _writer.WriteString("a"u8, alias);
+        if (field._arguments is { Count: > 0 } arguments) WriteProperty("g"u8, arguments);
         WriteSelections(field._children, field._fragments, field._spreadFragments);
         WriteDirectives(field._directives);
-        if (field._metadata is { Count: > 0 } metadata) WriteProperty("m", metadata);
+        if (field._metadata is { Count: > 0 } metadata) WriteProperty("m"u8, metadata);
         _writer.WriteEndObject();
     }
 
@@ -120,18 +120,18 @@ internal sealed class QueryHasher
     {
         if (fields is { Count: > 0 })
         {
-            _writer.WriteStartArray("f");
+            _writer.WriteStartArray("f"u8);
             foreach (var child in fields.AsSpan()) WriteField(child);
             _writer.WriteEndArray();
         }
 
         if (fragments is { Count: > 0 })
         {
-            _writer.WriteStartArray("i");
+            _writer.WriteStartArray("i"u8);
             foreach (var (_, fragment) in fragments)
             {
                 _writer.WriteStartObject();
-                _writer.WriteString("on", fragment.TypeName);
+                _writer.WriteString("on"u8, fragment.TypeName);
                 WriteSelections(fragment._fields, fragment._fragments, fragment._spreadFragments);
                 WriteDirectives(fragment._directives);
                 _writer.WriteEndObject();
@@ -141,7 +141,7 @@ internal sealed class QueryHasher
 
         if (spreads is { Count: > 0 })
         {
-            _writer.WriteStartArray("s");
+            _writer.WriteStartArray("s"u8);
             foreach (var spread in spreads) _writer.WriteStringValue(spread);
             _writer.WriteEndArray();
         }
@@ -151,7 +151,7 @@ internal sealed class QueryHasher
     {
         if (directives is not { Count: > 0 }) return;
 
-        _writer.WriteStartArray("d");
+        _writer.WriteStartArray("d"u8);
         foreach (var directive in directives)
         {
             _writer.WriteStartArray();
@@ -162,7 +162,7 @@ internal sealed class QueryHasher
         _writer.WriteEndArray();
     }
 
-    private void WriteProperty(string name, object value)
+    private void WriteProperty(ReadOnlySpan<byte> name, object value)
     {
         _writer.WritePropertyName(name);
         WriteValue(value);
@@ -171,7 +171,7 @@ internal sealed class QueryHasher
     private void WriteVariable(Variable variable)
     {
         _writer.WriteStartArray();
-        _writer.WriteStringValue("var");
+        _writer.WriteStringValue("var"u8);
         _writer.WriteStringValue(variable.Name);
         _writer.WriteStringValue(variable.Type);
         _writer.WriteEndArray();
@@ -198,7 +198,7 @@ internal sealed class QueryHasher
 
     private void WriteSortedMap(SortedDictionary<string, object?> sorted)
     {
-        _writer.WriteStringValue("map");
+        _writer.WriteStringValue("map"u8);
         if (sorted.Count == 0) return;
         if (_reuseCursors)
         {
@@ -235,22 +235,22 @@ internal sealed class QueryHasher
         switch (value)
         {
             case EnumValue enumValue:
-                _writer.WriteStringValue("enum");
+                _writer.WriteStringValue("enum"u8);
                 _writer.WriteStringValue(enumValue.Value);
                 break;
             case Type type:
-                _writer.WriteStringValue("type");
+                _writer.WriteStringValue("type"u8);
                 _writer.WriteStringValue(type.AssemblyQualifiedName ?? type.ToString());
                 break;
             case Dictionary<string, object?> map when map.GetType() == typeof(Dictionary<string, object?>):
-                _writer.WriteStringValue("map");
+                _writer.WriteStringValue("map"u8);
                 foreach (var entry in map) WriteEntry(entry);
                 break;
             case SortedDictionary<string, object?> sorted when sorted.GetType() == typeof(SortedDictionary<string, object?>):
                 WriteSortedMap(sorted);
                 break;
             case IDictionary dictionary:
-                _writer.WriteStringValue("map");
+                _writer.WriteStringValue("map"u8);
                 foreach (DictionaryEntry entry in dictionary)
                 {
                     _writer.WriteStringValue(Convert.ToString(entry.Key, CultureInfo.InvariantCulture));
@@ -258,7 +258,7 @@ internal sealed class QueryHasher
                 }
                 break;
             case IEnumerable items:
-                _writer.WriteStringValue("list");
+                _writer.WriteStringValue("list"u8);
                 foreach (var item in items) WriteValue(item);
                 break;
             case IFormattable formattable:
