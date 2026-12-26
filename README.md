@@ -934,22 +934,30 @@ query DualLookup($userId:ID!){
 
 ## Hashing a query
 
-Use `query.Definition.ComputeHash()` to get a new 32-byte SHA-256 digest. It covers the operation, selections, arguments, directives, fragments, variables and metadata. `GetHashCode()` is the ordinary .NET record hash and does not walk the selection tree.
-
-For repeated calls, provide a buffer and use `TryComputeHash`. Allocate the buffer once outside any loop.
+Use `query.GetQueryHash()` for comparisons or dictionary keys. It returns an immutable `QueryHash` value that compares all 32 bytes of the SHA-256 digest. It works on both `QueryBuilder` and `QueryDefinition`.
 
 ```csharp
 var query = QueryBuilder.CreateDefaultBuilder("Q").AddField("user.id");
-Span<byte> digest = stackalloc byte[32];
-if (query.Definition.TryComputeHash(digest, out var written))
-{
-    // Use digest[..written] before reusing the buffer.
-}
+QueryHash key = query.GetQueryHash();
+var documents = new Dictionary<QueryHash, string> { [key] = query.ToString() };
+
+var sameQuery = QueryBuilder.CreateDefaultBuilder("Q").AddField("user.id");
+bool cached = documents.ContainsKey(sameQuery.GetQueryHash()); // true
 ```
 
-A buffer shorter than 32 bytes remains untouched. The method returns `false` and sets `written` to zero. The digest can depend on insertion order and can change between library versions. Recompute it after editing the query.
+Each call reads the current operation, selections, arguments, directives, fragments, variable declarations and metadata. Editing the query leaves earlier keys intact. Call `GetQueryHash()` again to get the updated key. The digest can depend on insertion order and can change between library versions. Values supplied separately at execution time are outside the query definition.
 
-Repeated calls on the same thread can reuse traversal state for the same query. The first two calls, edits to sorted collections, large queries and custom metadata serialization can still allocate. Each call reads the current query and recomputes the digest.
+| When you need | Use |
+| --- | --- |
+| A comparable value | `query.GetQueryHash()` |
+| A hexadecimal string | `key.ToString()` |
+| Bytes from an existing key | `key.CopyTo(destination)` |
+| A new byte array | `query.Definition.ComputeHash()` |
+| A digest written directly to a buffer | `query.Definition.TryComputeHash(destination, out var written)` |
+
+Use a buffer of at least `QueryHash.SizeInBytes` bytes. A short buffer makes `TryComputeHash` return `false` and set `written` to zero without writing anything. `QueryDefinition.GetHashCode()` remains the ordinary .NET record hash.
+
+After the thread's encoder warms up, hashing a newly built query can avoid managed allocations. Query construction, larger buffers, extra variable declarations and custom values that require serialization can still allocate.
 
 ## Performance Notes
 

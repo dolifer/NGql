@@ -43,21 +43,13 @@ public sealed record FieldDirective
 
     internal bool IsUntypedCondition { get; init; }
 
-    // Route directive arguments through the same normalization field arguments use
-    // (Helpers.SortArgumentValue over the dictionary): keys colliding under OrdinalIgnoreCase
-    // fail fast instead of silently last-winning, nested values are normalized identically, and
-    // the result is a sorted dictionary so rendering is deterministic — matching field-argument
-    // behavior exactly.
     private static IReadOnlyDictionary<string, object?>? NormalizeArguments(IReadOnlyDictionary<string, object?>? arguments)
     {
-        if (arguments is not { Count: > 0 })
-        {
-            return null;
-        }
-
-        var source = arguments as IDictionary<string, object?>
-            ?? new Dictionary<string, object?>(arguments);
-        return (IReadOnlyDictionary<string, object?>)Helpers.SortArgumentValue(source)!;
+        if (arguments is not { Count: > 0 }) return null;
+        var sorted = new SortedList<string, object?>(arguments.Count, StringComparer.OrdinalIgnoreCase);
+        // Add must reject case-insensitive collisions, just like nested argument maps.
+        foreach (var (key, value) in arguments) sorted.Add(key, Helpers.SortArgumentValue(value));
+        return sorted;
     }
 
     /// <summary>

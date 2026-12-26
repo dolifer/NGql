@@ -11,8 +11,10 @@ The companion Claude Code Skill is versioned independently — see [`.claude/ski
 ### Added
 - `QueryDefinition.ComputeHash()` returns a SHA-256 hash of the query structure, including fields, arguments, fragments, variables and metadata. It is faster and allocates less than hashing the JSON serialization. The bytes may change between versions, so use it as an in-process cache key.
 - `QueryDefinition.TryComputeHash(Span<byte>, out int)` writes the same digest into a caller-provided buffer of at least 32 bytes, avoiding a new result array on each call.
+- `QueryBuilder.GetQueryHash()` and `QueryDefinition.GetQueryHash()` return an immutable `QueryHash` for comparisons and dictionary keys. Use `CopyTo` for raw bytes or `ToString()` for hexadecimal text.
 
 ### Changed
+- Hashing a fresh query can read builder-owned arguments and directive arguments by index without allocating a traversal stack. Access them through the public `IReadOnlyDictionary` properties.
 - `QueryDefinition.Fields` still supports lookup by the original mutation field name. When several calls share a field name, use their exact aliases to select them individually.
 - Repeated field callbacks reuse existing roots for simple selections. Reading unchanged variables avoids a per-call allocation, and preservation uses the child index on .NET 9 and 10.
 - Use each response key with `Preserve` to keep multiple aliases of the same field.

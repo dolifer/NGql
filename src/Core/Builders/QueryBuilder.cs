@@ -598,6 +598,9 @@ public sealed class QueryBuilder
     /// </summary>
     internal int DefinitionsCount => Definition.FieldsInternal.Count;
 
+    /// <inheritdoc cref="QueryDefinition.GetQueryHash"/>
+    public QueryHash GetQueryHash() => Definition.GetQueryHash();
+
     /// <inheritdoc cref="QueryBlock.ToString()"/>
     public override string ToString()
     {

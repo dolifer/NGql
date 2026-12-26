@@ -246,6 +246,14 @@ internal sealed class QueryHasher
                 _writer.WriteStringValue("map"u8);
                 foreach (var entry in map) WriteEntry(entry);
                 break;
+            case SortedList<string, object?> list when list.GetType() == typeof(SortedList<string, object?>):
+                _writer.WriteStringValue("map"u8);
+                for (var i = 0; i < list.Count; ++i)
+                {
+                    _writer.WriteStringValue(list.GetKeyAtIndex(i));
+                    WriteValue(list.GetValueAtIndex(i));
+                }
+                break;
             case SortedDictionary<string, object?> sorted when sorted.GetType() == typeof(SortedDictionary<string, object?>):
                 WriteSortedMap(sorted);
                 break;

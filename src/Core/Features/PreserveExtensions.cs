@@ -261,7 +261,7 @@ internal static class PreserveExtensions
             source.Name,
             source._type!,
             source.Alias,
-            source._arguments is null ? null : new SortedDictionary<string, object?>(source._arguments, StringComparer.OrdinalIgnoreCase))
+            source._arguments)
         {
             Path = source.Path
         };

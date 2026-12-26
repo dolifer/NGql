@@ -24,22 +24,21 @@ public class QueryHashBenchmark
         _query = Shape switch
         {
             QueryShape.Small => QueryBuilder.CreateDefaultBuilder("Q").AddField("user.id").AddField("user.name").Definition,
-            QueryShape.Nested => Nested(),
+            QueryShape.Nested => NestedBuilder().Definition,
             QueryShape.Wide100 => Wide(100),
             _ => Wide(1000),
         };
         Validate(_query);
     }
 
-    internal static QueryDefinition Nested() => QueryBuilder.CreateDefaultBuilder("Q")
+    internal static QueryBuilder NestedBuilder() => QueryBuilder.CreateDefaultBuilder("Q")
         .AddFragment("Details", "User", f => f.AddField("id").AddField("name"))
         .AddField("user", new Dictionary<string, object?> { ["id"] = new Variable("$id", "ID!") },
             user => user.SpreadFragment("Details")
                 .AddField("posts", posts => posts.Where("first", 10)
                     .IncludeIf(new Variable("$show", "Boolean!"))
                     .AddField("edges.node.id").AddField("edges.node.title")))
-        .WithMetadata(new Dictionary<string, object> { ["source"] = "client" })
-        .Definition;
+        .WithMetadata(new Dictionary<string, object> { ["source"] = "client" });
 
     private static QueryDefinition Wide(int count)
     {
@@ -54,7 +53,10 @@ public class QueryHashBenchmark
         var hash = query.ComputeHash();
         if (!query.TryComputeHash(destination, out var written) ||
             written != hash.Length || !destination.SequenceEqual(hash))
-            throw new InvalidOperationException("Both structural hash APIs must produce the same digest.");
+            throw new InvalidOperationException("The span digest must match the array digest.");
+        query.GetQueryHash().CopyTo(destination);
+        if (!destination.SequenceEqual(hash))
+            throw new InvalidOperationException("The value digest must match the array digest.");
     }
 
     [Benchmark]
@@ -65,6 +67,9 @@ public class QueryHashBenchmark
 
     [Benchmark]
     public bool StructuralTryComputeHash() => _query.TryComputeHash(_destination, out _);
+
+    [Benchmark]
+    public QueryHash StructuralGetQueryHash() => _query.GetQueryHash();
 }
 
 // Each operation creates a fresh definition, even after thread-local buffers are warm.
@@ -74,14 +79,17 @@ public class QueryHashFirstUseBenchmark
     private readonly byte[] _destination = new byte[32];
 
     [GlobalSetup]
-    public void Setup() => QueryHashBenchmark.Validate(QueryHashBenchmark.Nested());
+    public void Setup() => QueryHashBenchmark.Validate(QueryHashBenchmark.NestedBuilder().Definition);
 
     [Benchmark(Baseline = true)]
-    public QueryDefinition BuildNestedOnly() => QueryHashBenchmark.Nested();
+    public QueryDefinition BuildNestedOnly() => QueryHashBenchmark.NestedBuilder().Definition;
 
     [Benchmark]
-    public byte[] BuildNestedAndHash() => QueryHashBenchmark.Nested().ComputeHash();
+    public byte[] BuildNestedAndHash() => QueryHashBenchmark.NestedBuilder().Definition.ComputeHash();
 
     [Benchmark]
-    public bool BuildNestedAndTryHash() => QueryHashBenchmark.Nested().TryComputeHash(_destination, out _);
+    public bool BuildNestedAndTryHash() => QueryHashBenchmark.NestedBuilder().Definition.TryComputeHash(_destination, out _);
+
+    [Benchmark]
+    public QueryHash BuildNestedAndGetQueryHash() => QueryHashBenchmark.NestedBuilder().GetQueryHash();
 }

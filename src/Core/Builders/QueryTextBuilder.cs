@@ -476,7 +476,7 @@ internal sealed class QueryTextBuilder
 
             if (field._arguments is { Count: > 0 })
             {
-                BuildFieldArguments(field._arguments);
+                BuildFieldArguments(field.Arguments);
             }
 
             // Directives render after the name+arguments and before the selection set (or the
@@ -677,49 +677,32 @@ internal sealed class QueryTextBuilder
             _stringBuilder.Append(" @");
             _stringBuilder.Append(directive.Name);
 
-            var arguments = directive.Arguments;
-            if (arguments is { Count: > 0 })
-            {
-                _stringBuilder.Append('(');
-                bool first = true;
-                foreach (var (key, value) in arguments)
-                {
-                    if (!first)
-                    {
-                        _stringBuilder.Append(", ");
-                    }
-
-                    first = false;
-                    _stringBuilder.Append(key);
-                    _stringBuilder.Append(':');
-                    WriteObject(_stringBuilder, value);
-                }
-
-                _stringBuilder.Append(')');
-            }
+            if (directive.Arguments is { Count: > 0 } arguments) BuildFieldArguments(arguments);
         }
     }
 
     private void BuildFieldArguments(IReadOnlyDictionary<string, object?> arguments)
     {
         _stringBuilder.Append('(');
-
-        bool first = true;
-        foreach (var (key, value) in arguments)
+        if (arguments is SortedList<string, object?> list)
         {
-            if (!first)
-            {
-                _stringBuilder.Append(", ");
-            }
-
-            first = false;
-
-            _stringBuilder.Append(key);
-            _stringBuilder.Append(':');
-            WriteObject(_stringBuilder, value);
+            for (var i = 0; i < list.Count; ++i)
+                WriteArgument(i, list.GetKeyAtIndex(i), list.GetValueAtIndex(i));
         }
-
+        else
+        {
+            var position = 0;
+            foreach (var (key, value) in arguments) WriteArgument(position++, key, value);
+        }
         _stringBuilder.Append(')');
+    }
+
+    private void WriteArgument(int position, string key, object? value)
+    {
+        if (position != 0) _stringBuilder.Append(", ");
+        _stringBuilder.Append(key);
+        _stringBuilder.Append(':');
+        WriteObject(_stringBuilder, value);
     }
 
     internal static void WriteObject(StringBuilder builder, object? value)

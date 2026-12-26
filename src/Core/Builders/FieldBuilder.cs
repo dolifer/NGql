@@ -784,7 +784,7 @@ public sealed partial class FieldBuilder
     public FieldBuilder Where(string key, object? value)
     {
         // Keep the field attached to its owner even when a captured builder adds its first argument.
-        Current._arguments ??= new(StringComparer.OrdinalIgnoreCase);
+        Current._arguments ??= new SortedList<string, object?>(1, StringComparer.OrdinalIgnoreCase);
 
         // Determine the final value: merge dictionaries if both are dictionaries, otherwise set/override
         Current._arguments[key] = Current._arguments.TryGetValue(key, out var existingValue)

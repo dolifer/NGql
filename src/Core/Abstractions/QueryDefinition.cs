@@ -187,6 +187,17 @@ public sealed record QueryDefinition(string Name, string Description = "")
     public byte[] ComputeHash() => Features.QueryHasher.Hash(this);
 
     /// <summary>
+    /// Returns the same structural digest as <see cref="ComputeHash"/> in an immutable value
+    /// suitable for dictionary keys. Call again after editing the query to obtain its new digest.
+    /// </summary>
+    public QueryHash GetQueryHash()
+    {
+        Span<byte> digest = stackalloc byte[QueryHash.SizeInBytes];
+        TryComputeHash(digest, out _);
+        return new QueryHash(digest);
+    }
+
+    /// <summary>
     /// Writes the same SHA-256 hash as <see cref="ComputeHash"/> into a caller-provided buffer.
     /// </summary>
     /// <param name="destination">The buffer to receive the 32-byte hash.</param>

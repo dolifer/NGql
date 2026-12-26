@@ -11,15 +11,14 @@ namespace NGql.Core.Tests.Abstractions;
 
 public class QueryHashBufferTests
 {
-    private static QueryDefinition NestedQuery() => QueryBuilder.CreateDefaultBuilder("Q")
+    internal static QueryBuilder NestedBuilder() => QueryBuilder.CreateDefaultBuilder("Q")
         .AddFragment("Details", "User", f => f.AddField("id").AddField("name"))
         .AddField("user", new Dictionary<string, object?> { ["id"] = new Variable("$id", "ID!") },
             user => user.SpreadFragment("Details")
                 .AddField("posts", posts => posts.Where("first", 10)
                     .IncludeIf(new Variable("$show", "Boolean!"))
                     .AddField("edges.node.id").AddField("edges.node.title")))
-        .WithMetadata(new Dictionary<string, object> { ["source"] = "client" })
-        .Definition;
+        .WithMetadata(new Dictionary<string, object> { ["source"] = "client" });
 
     private static byte[] WarmHash(QueryDefinition query)
     {
@@ -52,7 +51,7 @@ public class QueryHashBufferTests
     [InlineData(64)]
     public void TryComputeHash_WritesOnlyTheOriginalDigest(int size)
     {
-        var query = NestedQuery();
+        var query = NestedBuilder().Definition;
         Span<byte> buffer = stackalloc byte[64];
         buffer.Fill(0xA5);
 
@@ -139,7 +138,7 @@ public class QueryHashBufferTests
     [Fact]
     public void TryComputeHash_ConcurrentReaders_ProduceIndependentDigests()
     {
-        var query = NestedQuery();
+        var query = NestedBuilder().Definition;
         var expected = WarmHash(query);
         Parallel.For(0, 128, _ =>
         {
@@ -160,7 +159,7 @@ public class QueryHashBufferTests
         static QueryDefinition WithDigest(Func<byte[]> digest) => QueryBuilder.CreateDefaultBuilder("Q")
             .WithMetadata(new Dictionary<string, object> { ["tag"] = new Tag(digest) }).Definition;
 
-        var inner = NestedQuery();
+        var inner = NestedBuilder().Definition;
         var digest = inner.ComputeHash();
         var expected = WithDigest(() => digest).ComputeHash();
         Span<byte> actual = stackalloc byte[32];
@@ -172,7 +171,7 @@ public class QueryHashBufferTests
     [Fact]
     public void TryComputeHash_WarmNestedQuery_DoesNotAllocate()
     {
-        var query = NestedQuery();
+        var query = NestedBuilder().Definition;
         Span<byte> buffer = stackalloc byte[32];
         // A one-off hash skips the cache. The second call prepares reusable cursors.
         query.TryComputeHash(buffer, out _).Should().BeTrue();
