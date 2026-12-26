@@ -588,8 +588,12 @@ public sealed class QueryBuilder
     /// <returns>An array of path segments to reach the specified node.</returns>
     public string[] GetPathTo(string queryName, string? nodePath = null)
     {
-        _pathIndex ??= new();
-        return QueryMapInstance.GetPathTo(queryName, nodePath, _definition, _pathIndex);
+        // Preservation reads paths from its source builder, which callers may share across threads.
+        var pathIndex = LazyInitializer.EnsureInitialized(ref _pathIndex);
+        lock (pathIndex)
+        {
+            return QueryMapInstance.GetPathTo(queryName, nodePath, _definition, pathIndex);
+        }
     }
 
     /// <summary>
