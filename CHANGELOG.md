@@ -10,6 +10,7 @@ The companion Claude Code Skill is versioned independently — see [`.claude/ski
 
 ### Added
 - `QueryDefinition.ComputeHash()` returns a SHA-256 hash of the query structure, including fields, arguments, fragments, variables and metadata. It is faster and allocates less than hashing the JSON serialization. The bytes may change between versions, so use it as an in-process cache key.
+- `QueryDefinition.TryComputeHash(Span<byte>, out int)` writes the same digest into a caller-provided buffer of at least 32 bytes, avoiding a new result array on each call.
 
 ### Changed
 - `QueryDefinition.Fields` still supports lookup by the original mutation field name. When several calls share a field name, use their exact aliases to select them individually.

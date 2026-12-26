@@ -932,6 +932,25 @@ query DualLookup($userId:ID!){
 
 ---
 
+## Hashing a query
+
+Use `query.Definition.ComputeHash()` to get a new 32-byte SHA-256 digest. It covers the operation, selections, arguments, directives, fragments, variables and metadata. `GetHashCode()` is the ordinary .NET record hash and does not walk the selection tree.
+
+For repeated calls, provide a buffer and use `TryComputeHash`. Allocate the buffer once outside any loop.
+
+```csharp
+var query = QueryBuilder.CreateDefaultBuilder("Q").AddField("user.id");
+Span<byte> digest = stackalloc byte[32];
+if (query.Definition.TryComputeHash(digest, out var written))
+{
+    // Use digest[..written] before reusing the buffer.
+}
+```
+
+A buffer shorter than 32 bytes remains untouched. The method returns `false` and sets `written` to zero. The digest can depend on insertion order and can change between library versions. Recompute it after editing the query.
+
+Repeated calls on the same thread can reuse traversal state for the same query. The first two calls, edits to sorted collections, large queries and custom metadata serialization can still allocate. Each call reads the current query and recomputes the digest.
+
 ## Performance Notes
 
 Hot-path design choices, in rough order of impact:

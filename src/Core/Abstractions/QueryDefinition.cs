@@ -186,6 +186,16 @@ public sealed record QueryDefinition(string Name, string Description = "")
     /// <remarks>Metadata and argument objects of other types are serialized with System.Text.Json.</remarks>
     public byte[] ComputeHash() => Features.QueryHasher.Hash(this);
 
+    /// <summary>
+    /// Writes the same SHA-256 hash as <see cref="ComputeHash"/> into a caller-provided buffer.
+    /// </summary>
+    /// <param name="destination">The buffer to receive the 32-byte hash.</param>
+    /// <param name="bytesWritten">32 on success, or zero if the buffer is too short.</param>
+    /// <returns><see langword="true"/> on success. If the buffer is too short, returns
+    /// <see langword="false"/> and leaves the buffer unchanged.</returns>
+    public bool TryComputeHash(Span<byte> destination, out int bytesWritten)
+        => Features.QueryHasher.TryHash(this, destination, out bytesWritten);
+
     /// <inheritdoc cref="QueryBlock.ToString()"/>
     public override string ToString()
     {
