@@ -21,6 +21,8 @@ public sealed class PreservationBuilder
 {
     private readonly QueryBuilder _sourceQuery;
     private readonly HashSet<string> _pathsToPreserve;
+    private int _pathLookupVersion;
+    private Dictionary<(string NodePath, string Root), ResolvedNode>? _nodes;
     private int _minimumAddedPathLength = int.MaxValue;
 #if !NET9_0_OR_GREATER
     // .NET 8 has no span lookup on HashSet<string>. Probing these hashes first means a prefix
@@ -130,14 +132,8 @@ public sealed class PreservationBuilder
     /// <returns>This builder, for chaining.</returns>
     public PreservationBuilder PreserveAtPath(string fieldPath, string nodePath)
     {
-        var lastIndex = nodePath.LastIndexOf('.');
-        var lastSegment = lastIndex == -1 ? nodePath : nodePath.Substring(lastIndex + 1);
-        var fieldPathHasDot = fieldPath.Contains('.');
-
         foreach (var rootField in _sourceQuery.Definition.FieldsInternal.Values)
-        {
-            PreserveAtPathForRoot(rootField, fieldPath, nodePath, lastSegment, fieldPathHasDot);
-        }
+            PreserveAtPathForRoot(rootField, fieldPath, nodePath);
         return this;
     }
 
@@ -163,21 +159,58 @@ public sealed class PreservationBuilder
             return this;
         }
 
-        var lastIndex = nodePath.LastIndexOf('.');
-        var lastSegment = lastIndex == -1 ? nodePath : nodePath.Substring(lastIndex + 1);
-        var fieldPathHasDot = fieldPath.Contains('.');
-
         var roots = _sourceQuery.Definition.FieldsInternal;
         var rootField = _sourceQuery.Definition.OperationType == OperationType.Mutation
             ? roots.GetValueOrDefault(root)
-            : PreserveExtensions.FindFieldByNameOrAlias(roots, root)?.Value;
+            : FindQueryRoot(roots, root);
         if (rootField is not null && string.Equals(rootField._effectiveName, root, StringComparison.OrdinalIgnoreCase))
-            PreserveAtPathForRoot(rootField, fieldPath, nodePath, lastSegment, fieldPathHasDot);
+            PreserveAtPathForRoot(rootField, fieldPath, nodePath);
 
         return this;
     }
 
-    private void PreserveAtPathForRoot(Abstractions.FieldDefinition root, string fieldPath, string nodePath, string lastSegment, bool fieldPathHasDot)
+    // Only a response key can match the requested scope. Iterate the concrete collection to
+    // avoid boxing on every request, preferring exact matches over a case-insensitive fallback.
+    private static Abstractions.FieldDefinition? FindQueryRoot(Dictionary<string, Abstractions.FieldDefinition> roots, string root)
+    {
+        if (roots.TryGetValue(root, out var direct) && direct._effectiveName == root) return direct;
+
+        Abstractions.FieldDefinition? fallback = null;
+        foreach (var field in roots.Values)
+        {
+            if (field._effectiveName == root) return field;
+            if (fallback is null && string.Equals(field._effectiveName, root, StringComparison.OrdinalIgnoreCase))
+                fallback = field;
+        }
+        return fallback;
+    }
+
+    private void PreserveAtPathForRoot(Abstractions.FieldDefinition root, string fieldPath, string nodePath)
+    {
+        var version = _sourceQuery.Definition.PathLookupVersion;
+        if (_pathLookupVersion != version)
+        {
+            _nodes?.Clear();
+            _pathLookupVersion = version;
+        }
+
+        // Both overloads select actual roots before consulting this cache. Ordinal keys keep
+        // case-distinct aliases separate, and a replacement root requires fresh resolution.
+        var key = (nodePath, root._effectiveName);
+        _nodes ??= new();
+        if (!_nodes.TryGetValue(key, out var node) || !ReferenceEquals(node.Root, root))
+        {
+            node = ResolveNode(root, nodePath);
+            if (node is null) return;
+            _nodes[key] = node;
+        }
+
+        // Cache resolution only: a parent may have been added again and must be pruned again.
+        if (node.Resolve(fieldPath) is { } path)
+            PreserveOne(path);
+    }
+
+    private ResolvedNode? ResolveNode(Abstractions.FieldDefinition root, string nodePath)
     {
         // A response key can also be another field's storage key or an included operation's
         // name. Navigate directly from the selected root in these ambiguous cases.
@@ -187,36 +220,29 @@ public sealed class PreservationBuilder
             : _sourceQuery.GetPathTo(rootName, nodePath);
         if (pathToNode.Length == 0 || pathToNode[0] != rootName)
             pathToNode = QueryMap.BuildPathToNode(root, nodePath);
+        var lastSegment = nodePath[(nodePath.LastIndexOf('.') + 1)..];
         var fullNodePath = JoinPath(pathToNode, lastSegment);
         var nodeField = QueryDefinitionExtensions.NavigatePath(root.Fields, fullNodePath.AsSpan(rootName.Length + 1), out _);
-        if (nodeField is null) return;
-        if (!nodeField.HasFields) return;
-
-        if (fieldPathHasDot)
-        {
-            PreserveResolvedNestedPath(nodeField.Fields, fieldPath, fullNodePath);
-        }
-        else
-        {
-            PreserveDirectMatch(nodeField.Fields, fieldPath, fullNodePath);
-        }
+        return nodeField is { HasFields: true } ? new ResolvedNode(root, fullNodePath, nodeField.Fields) : null;
     }
 
-    private void PreserveResolvedNestedPath(IReadOnlyDictionary<string, Abstractions.FieldDefinition> nodeFields, string fieldPath, string fullNodePath)
+    private sealed class ResolvedNode(Abstractions.FieldDefinition root, string path, IReadOnlyDictionary<string, Abstractions.FieldDefinition> fields)
     {
-        if (QueryDefinitionExtensions.NavigatePath(nodeFields, fieldPath.AsSpan(), out var resolved, fullNodePath) != null
-            && resolved is not null)
-        {
-            PreserveOne(resolved);
-        }
-    }
+        private readonly Dictionary<string, string> _paths = new(StringComparer.Ordinal);
+        public Abstractions.FieldDefinition Root { get; } = root;
 
-    private void PreserveDirectMatch(IReadOnlyDictionary<string, Abstractions.FieldDefinition> nodeFields, string fieldPath, string fullNodePath)
-    {
-        var match = PreserveExtensions.FindFieldByNameOrAlias(nodeFields, fieldPath.AsSpan());
-        if (match.HasValue)
+        public string? Resolve(string fieldPath)
         {
-            PreserveOne(string.Concat(fullNodePath, ".", match.Value.Key));
+            if (_paths.TryGetValue(fieldPath, out var resolved)) return resolved;
+
+            if (fieldPath.Contains('.'))
+                QueryDefinitionExtensions.NavigatePath(fields, fieldPath.AsSpan(), out resolved, path);
+            else if (PreserveExtensions.FindFieldByNameOrAlias(fields, fieldPath.AsSpan()) is { } match)
+                resolved = string.Concat(path, ".", match.Key);
+
+            // Do not retain misses across sparse roots or edits via a shared field definition.
+            if (resolved is not null) _paths.Add(fieldPath, resolved);
+            return resolved;
         }
     }
 

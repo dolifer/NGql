@@ -10,6 +10,10 @@ namespace NGql.Core.Abstractions;
 internal sealed class RootFields(QueryDefinition owner)
     : IReadOnlyDictionary<string, FieldDefinition>
 {
+    // All builders over this definition share one revision, including retained callbacks.
+    internal int PathLookupVersion { get; private set; }
+    internal void InvalidatePaths() => PathLookupVersion++;
+
     private bool IsMutation => owner.OperationType == OperationType.Mutation;
     public int Count => owner.FieldsInternal.Count;
     public IEnumerable<FieldDefinition> Values => owner.FieldsInternal.Values;

@@ -36,7 +36,19 @@ public sealed class QueryBuilder
     /// Two-level path cache: <c>rootPath → (nodePath → segments)</c>. The two-level structure avoids
     /// allocating a concatenated <c>"{root}.{node}"</c> string on every <c>GetPathTo</c> cache hit.
     /// </summary>
-    private Dictionary<string, Dictionary<string, string[]>>? _pathIndex;
+    private PathIndex? _pathIndex;
+
+    private sealed class PathIndex : Dictionary<string, Dictionary<string, string[]>>
+    {
+        private int _version;
+
+        public void Refresh(int version)
+        {
+            if (_version == version) return;
+            Clear();
+            _version = version;
+        }
+    }
 
     private QueryBuilder(QueryDefinition queryDefinition) => _definition = queryDefinition;
 
@@ -524,13 +536,9 @@ public sealed class QueryBuilder
     }
 
     /// <summary>
-    /// Phase 3 optimization: Invalidates both path and field lookup caches.
-    /// Called after any modification to Definition.Fields to ensure cache consistency.
+    /// Invalidates lookups in all builders sharing the same definition.
     /// </summary>
-    internal void InvalidateLookupCaches()
-    {
-        _pathIndex?.Clear();
-    }
+    internal void InvalidateLookupCaches() => _definition.InvalidatePaths();
 
     // A retained root builder may be renamed after later writes have been appended. Keep its
     // original position in the same dictionary and discard indexes keyed by the old name.
@@ -592,6 +600,7 @@ public sealed class QueryBuilder
         var pathIndex = LazyInitializer.EnsureInitialized(ref _pathIndex);
         lock (pathIndex)
         {
+            pathIndex.Refresh(_definition.PathLookupVersion);
             return QueryMapInstance.GetPathTo(queryName, nodePath, _definition, pathIndex);
         }
     }

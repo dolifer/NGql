@@ -14,12 +14,14 @@ The companion Claude Code Skill is versioned independently — see [`.claude/ski
 - `QueryBuilder.GetQueryHash()` and `QueryDefinition.GetQueryHash()` return an immutable `QueryHash` for comparisons and dictionary keys. Use `CopyTo` for raw bytes or `ToString()` for hexadecimal text.
 
 ### Changed
+- `PreserveAtPath` and `PreserveAtPathInRoot` reuse resolved paths for repeated requests on the same preservation builder. Parent and child selections still apply in call order.
 - Hashing a fresh query can read builder-owned arguments and directive arguments by index without allocating a traversal stack. Access them through the public `IReadOnlyDictionary` properties.
 - `QueryDefinition.Fields` still supports lookup by the original mutation field name. When several calls share a field name, use their exact aliases to select them individually.
 - Repeated field callbacks reuse existing roots for simple selections. Reading unchanged variables avoids a per-call allocation, and preservation uses the child index on .NET 9 and 10.
 - Use each response key with `Preserve` to keep multiple aliases of the same field.
 
 ### Fixed
+- `GetPathTo` and scoped preservation refresh cached paths after edits through a retained field builder or another query builder sharing the same definition.
 - Top-level mutation fields now render in insertion order. Both `WithAlias()` and `alias:name` keep distinct calls to the same mutation separate, including their arguments and selections. Nested selections retain their usual sorting.
 - Concurrent `FieldFactory.GetOrAddField` calls on the same root dictionary now serialize lookup and insertion, preventing duplicate children, lost fields and dictionary corruption.
 - The first `Where` on a field retains both its filter and child selections, regardless of call order. Variables in nested field arguments appear in the operation signature.

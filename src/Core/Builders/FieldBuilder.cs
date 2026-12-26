@@ -72,6 +72,7 @@ public sealed partial class FieldBuilder
     public FieldBuilder AddField(FieldDefinition fieldDefinition)
     {
         AddSubField(Current, fieldDefinition, _variableSink);
+        _owner?.InvalidateLookupCaches();
         return this;
     }
 
@@ -497,6 +498,8 @@ public sealed partial class FieldBuilder
             ClearAncestorMergeMemos();
         }
 
+        // A retained builder can extend a source after paths have already been resolved.
+        _owner?.InvalidateLookupCaches();
         return this;
     }
 

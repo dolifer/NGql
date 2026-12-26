@@ -52,8 +52,20 @@ public sealed record QueryDefinition(string Name, string Description = "")
     ///     <see cref="QueryBuilder"/> API; internal code mutates via <see cref="FieldsInternal"/>.
     /// </summary>
     [JsonPropertyName("fields")]
-    public IReadOnlyDictionary<string, FieldDefinition> Fields
-        => _publicFields ??= new RootFields(this);
+    public IReadOnlyDictionary<string, FieldDefinition> Fields => PublicFields;
+
+    // Readers can resolve paths concurrently through different builders over this definition.
+    // Keep the version on the existing lazy view so ordinary query construction pays no cost.
+    private RootFields PublicFields => _publicFields ?? InitializePublicFields();
+
+    private RootFields InitializePublicFields()
+    {
+        var fields = new RootFields(this);
+        return Interlocked.CompareExchange(ref _publicFields, fields, null) ?? fields;
+    }
+
+    internal int PathLookupVersion => PublicFields.PathLookupVersion;
+    internal void InvalidatePaths() => _publicFields?.InvalidatePaths();
 
     /// <summary>
     ///     Mutable view of <see cref="Fields"/> for internal builder and merge code.

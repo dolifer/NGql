@@ -619,6 +619,17 @@ query FullProfile{
 </td></tr>
 </table>
 
+### Preserving fields under a node
+
+Use `PreserveAtPath("playerId", "edges.node")` to keep `playerId` under
+`edges.node` across matching roots. Use
+`PreserveAtPathInRoot("playerId", "edges.node", "users")` to limit the
+selection to `users`.
+
+On the same preservation builder, repeated requests reuse the resolved path.
+Call order still matters. If you preserve a whole node and then request one
+of its children again, the child selection narrows the projection as usual.
+
 ### Role-Based Field Filtering
 
 <table>
