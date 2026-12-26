@@ -20,7 +20,7 @@ public class FingerprintBucketingRegressionTests
 {
     private static QueryBuilder Fragment(string name, string filter) =>
         CreateDefaultBuilder(name, MergingStrategy.MergeByFieldPath)
-            .AddField("businessObjects.entity.edges.node.playerId", new Dictionary<string, object?> { ["filter"] = filter });
+            .AddField("businessObjects.entity.edges.node.userId", new Dictionary<string, object?> { ["filter"] = filter });
 
     [Fact]
     public void FieldReMergedWithIdenticalShape_AfterFingerprintMemoized_StillFoundByLaterInclude()
@@ -71,8 +71,8 @@ public class FingerprintBucketingRegressionTests
         _ = PreservationBuilder.Create(root).Preserve("unrelated").Build();
 
         // Out-of-band mutation that DOES touch "businessObjects" via its live reference — mutates
-        // "playerId"'s filter from A to B underneath the existing "businessObjects" root.
-        root.AddField("businessObjects.entity.edges.node.playerId", new Dictionary<string, object?> { ["filter"] = "B" });
+        // "userId"'s filter from A to B underneath the existing "businessObjects" root.
+        root.AddField("businessObjects.entity.edges.node.userId", new Dictionary<string, object?> { ["filter"] = "B" });
 
         // Act — a fragment matching the POST-mutation shape must merge into the same root; the
         // original PRE-mutation shape must no longer match it.
@@ -140,10 +140,10 @@ public class FingerprintBucketingRegressionTests
         // batch = 9 total.
         root.DefinitionsCount.Should().Be(9);
         var rendered = root.ToString();
-        rendered.Should().Contain("playerId(filter:\"shared\")");
+        rendered.Should().Contain("userId(filter:\"shared\")");
         for (var i = 0; i < 8; i++)
         {
-            rendered.Should().Contain($"playerId(filter:\"unique{i}\")");
+            rendered.Should().Contain($"userId(filter:\"unique{i}\")");
         }
     }
 }

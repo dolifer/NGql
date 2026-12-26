@@ -16,7 +16,7 @@ public class FilterQueryTests
             .Where("filter", new Dictionary<string, object>
             {
                 {
-                    "playerId", new Dictionary<string, object>
+                    "userId", new Dictionary<string, object>
                     {
                         { "in", new[] { "1", "2" } }
                     }
@@ -59,7 +59,7 @@ public class FilterQueryTests
             .Select("id", "name")
             .Where("filter", new
             {
-                playerId = new
+                userId = new
                 {
                     @in = new[] { "1", "2" }
                 },

@@ -80,6 +80,23 @@ public sealed class ExecutorTests : IDisposable
     }
 
     [Fact]
+    public async Task Execute_PreservesLargeIntegersAndNestedDecimalPrecision()
+    {
+        await using var server = new StubGraphQlServer(_ => StubResponse.Json("""{"data":{}}"""));
+
+        var result = await ExecuteAsync(server,
+            "--var", "id=9007199254740993",
+            "--var", """filter={"prices":[0.123456789012345678901]}""");
+
+        result.ExitCode.Should().Be(0);
+        using var body = JsonDocument.Parse(server.LastBody!);
+        var variables = body.RootElement.GetProperty("variables");
+        variables.GetProperty("id").GetRawText().Should().Be("9007199254740993");
+        variables.GetProperty("filter").GetProperty("prices")[0].GetRawText()
+            .Should().Be("0.123456789012345678901");
+    }
+
+    [Fact]
     public async Task Execute_WithHeaders_SendsRequestAndContentHeaders()
     {
         await using var server = new StubGraphQlServer(_ => StubResponse.Json("""{"data":{}}"""));

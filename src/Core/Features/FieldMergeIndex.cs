@@ -55,8 +55,15 @@ internal sealed class FieldMergeIndex
     // Every key currently in the root dictionary, plus a per-base-name suffix counter — backs
     // KeyGenerator.GenerateUniqueKey(FieldMergeIndex, ...) so it can produce the next unique key
     // directly instead of rebuilding a HashSet from fields.Keys on every call.
-    private readonly HashSet<string> _allKeys = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, int> _suffixCounters = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _allKeys;
+    private readonly Dictionary<string, int> _suffixCounters;
+
+    internal FieldMergeIndex(IEqualityComparer<string>? keyComparer = null)
+    {
+        keyComparer ??= StringComparer.OrdinalIgnoreCase;
+        _allKeys = new(keyComparer);
+        _suffixCounters = new(keyComparer);
+    }
 
     // Snapshot of the root dictionary's Count as of the last time this index was known to be
     // fully consistent with it. Compared against the live Count on every read — an O(1) staleness

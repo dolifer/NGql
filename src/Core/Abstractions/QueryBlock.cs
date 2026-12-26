@@ -324,6 +324,13 @@ public sealed class QueryBlock
     {
         if (string.IsNullOrWhiteSpace(field)) return;
 
+        // Root mutation fields execute in the order supplied, including mixed strings and subqueries.
+        if (_prefix == "mutation")
+        {
+            _fieldsList.Add(field);
+            return;
+        }
+
         // Insert before the first string field that does not sort below `field`; non-string
         // entries are skipped without advancing the index (same semantics as the previous
         // OfType<string>().TakeWhile().Count() chain, without the LINQ allocations).
@@ -339,6 +346,12 @@ public sealed class QueryBlock
 
     private void AddListItems(IList list)
     {
+        if (_prefix == "mutation")
+        {
+            foreach (var item in list) HandleAddField(item);
+            return;
+        }
+
         var sortedItems = list.Cast<object>()
             .OrderBy(x => x switch
             {

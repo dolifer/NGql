@@ -1,0 +1,8 @@
+mutation ArchivePosts{
+    first:archivePost(id:42){
+        id
+    }
+    second:archivePost(id:17){
+        id
+    }
+}

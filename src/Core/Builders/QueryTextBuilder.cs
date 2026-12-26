@@ -330,18 +330,20 @@ internal sealed class QueryTextBuilder
             _stringBuilder.Append(queryDefinition.Name);
         }
 
-        if (queryDefinition._variables?.Count > 0)
+        if (queryDefinition.ActiveVariables is { Count: > 0 } variables)
         {
             _stringBuilder.Append('(');
-            bool first = true;
-            foreach (var variable in queryDefinition._variables)
+            string? previousName = null;
+            foreach (var variable in variables)
             {
-                if (!first)
+                if (previousName == variable.Name)
                 {
-                    _stringBuilder.Append(", ");
+                    // Provisional selections may still replace an earlier declaration.
+                    if (variables.HasOpenCallback) continue;
+                    throw new InvalidOperationException($"Variable '{variable.Name}' has conflicting declared types.");
                 }
-
-                first = false;
+                if (previousName is not null) _stringBuilder.Append(", ");
+                previousName = variable.Name;
                 variable.Print(_stringBuilder, variable.Name, true);
             }
 
@@ -350,7 +352,8 @@ internal sealed class QueryTextBuilder
 
         _stringBuilder.AppendLine("{");
 
-        BuildFieldDefinitions(queryDefinition.FieldsInternal, IndentSize);
+        // GraphQL runs root mutations serially in document order. Nested selections still sort.
+        BuildFieldDefinitions(queryDefinition.FieldsInternal, IndentSize, queryDefinition.OperationType == OperationType.Mutation);
 
         _stringBuilder.Append("}");
 
@@ -389,7 +392,7 @@ internal sealed class QueryTextBuilder
         AddArguments(queryBlock, indent == 0);
         indent += IndentSize;
 
-        AddFields(queryBlock, prevPad, indent);
+        AddFields(queryBlock, prevPad, indent, prefix == "mutation");
     }
 
     private void BuildFieldDefinitions(FieldChildren children, int indent)
@@ -418,11 +421,11 @@ internal sealed class QueryTextBuilder
         }
     }
 
-    private void BuildFieldDefinitions(Dictionary<string, FieldDefinition> fields, int indent)
+    private void BuildFieldDefinitions(Dictionary<string, FieldDefinition> fields, int indent, bool preserveOrder)
     {
         var count = fields.Count;
         if (count == 0) return;
-        if (count == 1)
+        if (count == 1 || preserveOrder)
         {
             foreach (var field in fields.Values) RenderFields(new ReadOnlySpan<FieldDefinition>(in field), indent);
             return;
@@ -473,7 +476,7 @@ internal sealed class QueryTextBuilder
 
             if (field._arguments is { Count: > 0 })
             {
-                BuildFieldArguments(field._arguments);
+                BuildFieldArguments(field.Arguments);
             }
 
             // Directives render after the name+arguments and before the selection set (or the
@@ -674,49 +677,32 @@ internal sealed class QueryTextBuilder
             _stringBuilder.Append(" @");
             _stringBuilder.Append(directive.Name);
 
-            var arguments = directive.Arguments;
-            if (arguments is { Count: > 0 })
-            {
-                _stringBuilder.Append('(');
-                bool first = true;
-                foreach (var (key, value) in arguments)
-                {
-                    if (!first)
-                    {
-                        _stringBuilder.Append(", ");
-                    }
-
-                    first = false;
-                    _stringBuilder.Append(key);
-                    _stringBuilder.Append(':');
-                    WriteObject(_stringBuilder, value);
-                }
-
-                _stringBuilder.Append(')');
-            }
+            if (directive.Arguments is { Count: > 0 } arguments) BuildFieldArguments(arguments);
         }
     }
 
     private void BuildFieldArguments(IReadOnlyDictionary<string, object?> arguments)
     {
         _stringBuilder.Append('(');
-
-        bool first = true;
-        foreach (var (key, value) in arguments)
+        if (arguments is SortedList<string, object?> list)
         {
-            if (!first)
-            {
-                _stringBuilder.Append(", ");
-            }
-
-            first = false;
-
-            _stringBuilder.Append(key);
-            _stringBuilder.Append(':');
-            WriteObject(_stringBuilder, value);
+            for (var i = 0; i < list.Count; ++i)
+                WriteArgument(i, list.GetKeyAtIndex(i), list.GetValueAtIndex(i));
         }
-
+        else
+        {
+            var position = 0;
+            foreach (var (key, value) in arguments) WriteArgument(position++, key, value);
+        }
         _stringBuilder.Append(')');
+    }
+
+    private void WriteArgument(int position, string key, object? value)
+    {
+        if (position != 0) _stringBuilder.Append(", ");
+        _stringBuilder.Append(key);
+        _stringBuilder.Append(':');
+        WriteObject(_stringBuilder, value);
     }
 
     internal static void WriteObject(StringBuilder builder, object? value)
@@ -823,7 +809,7 @@ internal sealed class QueryTextBuilder
             return nameComparison != 0 ? nameComparison : a.Index.CompareTo(b.Index);
         };
 
-    private void AddFields(QueryBlock queryBlock, string prevPad, int indent = 0)
+    private void AddFields(QueryBlock queryBlock, string prevPad, int indent, bool preserveOrder)
     {
         if (queryBlock.IsEmpty)
         {
@@ -848,7 +834,7 @@ internal sealed class QueryTextBuilder
                 entries[i] = (key, i, field);
             }
 
-            entries.AsSpan(0, count).Sort(BlockFieldComparer);
+            if (!preserveOrder) entries.AsSpan(0, count).Sort(BlockFieldComparer);
 
             for (int i = 0; i < count; i++)
             {
@@ -892,7 +878,7 @@ internal sealed class QueryTextBuilder
 
         if (isRootElement && queryBlock.Arguments.Count == 0 && queryBlock.Variables.Count == 1)
         {
-            var variable = queryBlock.VariablesInternal.Min!;
+            var variable = queryBlock.VariablesInternal.Min;
             variable.Print(_stringBuilder, variable.Name, true);
             _stringBuilder.Append(')');
             return;

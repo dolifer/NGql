@@ -12,11 +12,11 @@ public class MergePerformanceFieldPathIndexTests
 {
     private static QueryBuilder DivergentFragment(int index) =>
         CreateDefaultBuilder($"Fragment{index}", MergingStrategy.MergeByFieldPath)
-            .AddField("businessObjects.entity.edges.node.playerId", new Dictionary<string, object?> { ["filter"] = $"segment{index}" });
+            .AddField("businessObjects.entity.edges.node.userId", new Dictionary<string, object?> { ["filter"] = $"segment{index}" });
 
     private static QueryBuilder IdenticalFragment(int index) =>
         CreateDefaultBuilder($"Fragment{index}", MergingStrategy.MergeByFieldPath)
-            .AddField("businessObjects.entity.edges.node.playerId", new Dictionary<string, object?> { ["filter"] = "sharedFilter" });
+            .AddField("businessObjects.entity.edges.node.userId", new Dictionary<string, object?> { ["filter"] = "sharedFilter" });
 
     [Fact]
     public async Task Include_DivergentFilterFragments_ProducesSeparateAliasedRoots()
@@ -49,7 +49,7 @@ public class MergePerformanceFieldPathIndexTests
         // Assert
         root.DefinitionsCount.Should().Be(1);
         var rendered = root.ToString();
-        rendered.Should().Contain("playerId(filter:\"sharedFilter\")");
+        rendered.Should().Contain("userId(filter:\"sharedFilter\")");
         rendered.Should().NotContain("businessObjects_1");
     }
 
@@ -66,15 +66,15 @@ public class MergePerformanceFieldPathIndexTests
         for (var i = 0; i < 5; i++)
         {
             root.Include(CreateDefaultBuilder($"Shared{i}", MergingStrategy.MergeByFieldPath)
-                .AddField("businessObjects.entity.edges.node.playerId", new Dictionary<string, object?> { ["filter"] = "shared" }));
+                .AddField("businessObjects.entity.edges.node.userId", new Dictionary<string, object?> { ["filter"] = "shared" }));
         }
         for (var i = 0; i < 5; i++)
         {
             root.Include(CreateDefaultBuilder($"Unique{i}", MergingStrategy.MergeByFieldPath)
-                .AddField("businessObjects.entity.edges.node.playerId", new Dictionary<string, object?> { ["filter"] = $"unique{i}" }));
+                .AddField("businessObjects.entity.edges.node.userId", new Dictionary<string, object?> { ["filter"] = $"unique{i}" }));
         }
         root.Include(CreateDefaultBuilder("SharedAgain", MergingStrategy.MergeByFieldPath)
-            .AddField("businessObjects.entity.edges.node.playerId", new Dictionary<string, object?> { ["filter"] = "shared" }));
+            .AddField("businessObjects.entity.edges.node.userId", new Dictionary<string, object?> { ["filter"] = "shared" }));
 
         // Assert
         await root.Verify();
@@ -123,15 +123,15 @@ public class MergePerformanceFieldPathIndexTests
 
         // Act
         root.Include(CreateDefaultBuilder("Upper", MergingStrategy.MergeByFieldPath)
-            .AddField("businessObjects.entity.edges.node.playerId", new Dictionary<string, object?> { ["filter"] = "Segment" }));
+            .AddField("businessObjects.entity.edges.node.userId", new Dictionary<string, object?> { ["filter"] = "Segment" }));
         root.Include(CreateDefaultBuilder("Lower", MergingStrategy.MergeByFieldPath)
-            .AddField("businessObjects.entity.edges.node.playerId", new Dictionary<string, object?> { ["filter"] = "segment" }));
+            .AddField("businessObjects.entity.edges.node.userId", new Dictionary<string, object?> { ["filter"] = "segment" }));
 
         // Assert
         root.DefinitionsCount.Should().Be(2);
         var rendered = root.ToString();
-        rendered.Should().Contain("playerId(filter:\"Segment\")");
-        rendered.Should().Contain("playerId(filter:\"segment\")");
+        rendered.Should().Contain("userId(filter:\"Segment\")");
+        rendered.Should().Contain("userId(filter:\"segment\")");
     }
 
     [Fact]
@@ -143,7 +143,7 @@ public class MergePerformanceFieldPathIndexTests
         // fallback never wrongly SPLITS a genuine match.
         static QueryBuilder Fragment(string name) =>
             CreateDefaultBuilder(name, MergingStrategy.MergeByFieldPath)
-                .AddField("businessObjects.entity.edges.node.playerId", new Dictionary<string, object?>
+                .AddField("businessObjects.entity.edges.node.userId", new Dictionary<string, object?>
                 {
                     ["filter"] = new Dictionary<string, object?> { ["segment"] = "a", ["min"] = 1 },
                 });
@@ -173,7 +173,7 @@ public class MergePerformanceFieldPathIndexTests
         for (var i = 0; i < 3; i++)
         {
             root.Include(CreateDefaultBuilder($"Fragment{i}", MergingStrategy.MergeByFieldPath)
-                .AddField("businessObjects.entity.edges.node.playerId", new Dictionary<string, object?>
+                .AddField("businessObjects.entity.edges.node.userId", new Dictionary<string, object?>
                 {
                     ["filter"] = new Dictionary<string, object?> { ["segment"] = $"segment{i}" },
                 }));
@@ -222,7 +222,7 @@ public class MergePerformanceFieldPathIndexTests
         for (var i = 0; i < 5; i++)
         {
             root.Include(CreateDefaultBuilder($"Fragment{i}", MergingStrategy.MergeByFieldPath)
-                .AddField("businessObjects.entity.edges.node.playerId"));
+                .AddField("businessObjects.entity.edges.node.userId"));
         }
 
         // Assert
@@ -239,7 +239,7 @@ public class MergePerformanceFieldPathIndexTests
     public async Task Include_DeepDivergentFilters_ProducesSeparateAliasedRoots()
     {
         // Arrange — the exact production shape: root field "businessObjects" carries zero
-        // arguments; the discriminating filter lives four levels down on the "playerId" leaf.
+        // arguments; the discriminating filter lives four levels down on the "userId" leaf.
         var root = CreateDefaultBuilder("Root", MergingStrategy.MergeByFieldPath);
 
         // Act
@@ -392,11 +392,11 @@ public class MergePerformanceFieldPathIndexTests
         // diverging only at the LEAF — every divergence depth must still correctly separate.
         var root = CreateDefaultBuilder("Root", MergingStrategy.MergeByFieldPath);
 
-        QueryBuilder Shared(string name) =>
+        static QueryBuilder Shared(string name) =>
             CreateDefaultBuilder(name, MergingStrategy.MergeByFieldPath)
                 .AddField("bo", new Dictionary<string, object?> { ["r"] = "R" }, b => b
                     .AddField("entity", new Dictionary<string, object?> { ["e"] = "E" }, e => e
-                        .AddField("node.playerId")));
+                        .AddField("node.userId")));
 
         // Act
         root.Include(Shared("Shared1"));
@@ -405,17 +405,17 @@ public class MergePerformanceFieldPathIndexTests
         root.Include(CreateDefaultBuilder("RootDivergent", MergingStrategy.MergeByFieldPath)
             .AddField("bo", new Dictionary<string, object?> { ["r"] = "DIFFERENT" }, b => b
                 .AddField("entity", new Dictionary<string, object?> { ["e"] = "E" }, e => e
-                    .AddField("node.playerId"))));
+                    .AddField("node.userId"))));
 
         root.Include(CreateDefaultBuilder("MidDivergent", MergingStrategy.MergeByFieldPath)
             .AddField("bo", new Dictionary<string, object?> { ["r"] = "R" }, b => b
                 .AddField("entity", new Dictionary<string, object?> { ["e"] = "DIFFERENT" }, e => e
-                    .AddField("node.playerId"))));
+                    .AddField("node.userId"))));
 
         root.Include(CreateDefaultBuilder("LeafDivergent", MergingStrategy.MergeByFieldPath)
             .AddField("bo", new Dictionary<string, object?> { ["r"] = "R" }, b => b
                 .AddField("entity", new Dictionary<string, object?> { ["e"] = "E" }, e => e
-                    .AddField("node.playerId", new Dictionary<string, object?> { ["filter"] = "x" }))));
+                    .AddField("node.userId", new Dictionary<string, object?> { ["filter"] = "x" }))));
 
         root.Include(Shared("Shared3"));
 

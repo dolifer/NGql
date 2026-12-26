@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 The companion Claude Code Skill is versioned independently — see [`.claude/skills/ngql-local/CHANGELOG.md`](.claude/skills/ngql-local/CHANGELOG.md).
 
+## [Unreleased]
+
+### Added
+- `QueryDefinition.ComputeHash()` returns a SHA-256 hash of the query structure, including fields, arguments, fragments, variables and metadata. It is faster and allocates less than hashing the JSON serialization. The bytes may change between versions, so use it as an in-process cache key.
+- `QueryDefinition.TryComputeHash(Span<byte>, out int)` writes the same digest into a caller-provided buffer of at least 32 bytes, avoiding a new result array on each call.
+- `QueryBuilder.GetQueryHash()` and `QueryDefinition.GetQueryHash()` return an immutable `QueryHash` for comparisons and dictionary keys. Use `CopyTo` for raw bytes or `ToString()` for hexadecimal text.
+
+### Changed
+- `PreserveAtPath` and `PreserveAtPathInRoot` reuse resolved paths for repeated requests on the same preservation builder. Parent and child selections still apply in call order.
+- Hashing a fresh query can read builder-owned arguments and directive arguments by index without allocating a traversal stack. Access them through the public `IReadOnlyDictionary` properties.
+- `QueryDefinition.Fields` still supports lookup by the original mutation field name. When several calls share a field name, use their exact aliases to select them individually.
+- Repeated field callbacks reuse existing roots for simple selections. Reading unchanged variables avoids a per-call allocation, and preservation uses the child index on .NET 9 and 10.
+- Use each response key with `Preserve` to keep multiple aliases of the same field.
+
+### Fixed
+- `GetPathTo` and scoped preservation refresh cached paths after edits through a retained field builder or another query builder sharing the same definition.
+- Top-level mutation fields now render in insertion order. Both `WithAlias()` and `alias:name` keep distinct calls to the same mutation separate, including their arguments and selections. Nested selections retain their usual sorting.
+- Concurrent `FieldFactory.GetOrAddField` calls on the same root dictionary now serialize lookup and insertion, preventing duplicate children, lost fields and dictionary corruption.
+- The first `Where` on a field retains both its filter and child selections, regardless of call order. Variables in nested field arguments appear in the operation signature.
+- `PreservationBuilder` keeps the operation type, sibling aliases and variables referenced inside inline fragments. Scoped preservation follows the selected alias even when another field has the same underlying name.
+- Replacing an `@include` or `@skip` condition removes the previous automatic variable declaration when it is no longer used.
+- `dotnet-ngql` preserves the precision of JSON numbers supplied with `--var`, including large integer IDs.
+- Conflicting response keys are rejected before a mutation can overwrite another write's arguments or selections.
+- Standalone `FieldBuilder.Create` builders preserve the caller's field when changing alias or type. The query model retains its public JSON properties, including empty collections, for reflection and source-generated serialization.
+- Replacing arguments or rejecting a field callback no longer leaves unused automatic variables in the operation.
+- Query field callbacks can extend a selection by its response key, such as an auto-alias like `user_1`.
+- Field callbacks match existing children like path-based `AddField`, so differences in casing or an alias no longer add a second selection.
+- Adding to a preserved alias extends it, and `MergeByFieldPath` prefers the selection with the same response key.
+- Reading the query from inside a field callback no longer drops the declaration of a variable used by that callback.
+
 ## [2.2.0] - 2026-09-20
 
 ### Added

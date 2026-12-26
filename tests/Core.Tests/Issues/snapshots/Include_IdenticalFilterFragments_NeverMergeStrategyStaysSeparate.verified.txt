@@ -3,7 +3,7 @@ query Root{
         entity{
             edges{
                 node{
-                    playerId(filter:"sharedFilter")
+                    userId(filter:"sharedFilter")
                 }
             }
         }
@@ -12,7 +12,7 @@ query Root{
         entity{
             edges{
                 node{
-                    playerId(filter:"sharedFilter")
+                    userId(filter:"sharedFilter")
                 }
             }
         }
@@ -21,7 +21,7 @@ query Root{
         entity{
             edges{
                 node{
-                    playerId(filter:"sharedFilter")
+                    userId(filter:"sharedFilter")
                 }
             }
         }
@@ -30,7 +30,7 @@ query Root{
         entity{
             edges{
                 node{
-                    playerId(filter:"sharedFilter")
+                    userId(filter:"sharedFilter")
                 }
             }
         }
@@ -39,7 +39,7 @@ query Root{
         entity{
             edges{
                 node{
-                    playerId(filter:"sharedFilter")
+                    userId(filter:"sharedFilter")
                 }
             }
         }

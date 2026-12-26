@@ -10,9 +10,17 @@ namespace NGql.Core.Builders;
 /// nested fields, configure a parent field's type/arguments/metadata, or compose
 /// sub-trees without leaving the outer chain.
 /// </summary>
-public sealed class FieldBuilder
+public sealed partial class FieldBuilder
 {
-    private FieldDefinition _fieldDefinition;
+    // Public factories wrap a caller's record. Alias and type edits on those builders
+    // historically returned a copy, while query callbacks must edit their live selection.
+    private bool _standalone;
+    private FieldDefinition? _field;
+    private FieldDefinition Current
+    {
+        get => _field ?? MaterializeRoot();
+        set => _field = value;
+    }
 
     // Tracks the enclosing FieldBuilder for nested Action<FieldBuilder> scopes (null for a root
     // builder, e.g. one created via QueryBuilder.AddField or a fragment surface). FieldDefinition
@@ -32,7 +40,7 @@ public sealed class FieldBuilder
 
     private FieldBuilder(FieldDefinition fieldDefinition, FieldBuilder? parent = null, SortedSet<Variable>? variableSink = null)
     {
-        _fieldDefinition = fieldDefinition;
+        Current = fieldDefinition;
         if (parent is null) fieldDefinition.EnsureMergeMemoTracker();
         _parent = parent;
         _variableSink = variableSink ?? parent?._variableSink;
@@ -50,7 +58,7 @@ public sealed class FieldBuilder
         var ancestor = _parent;
         while (ancestor != null)
         {
-            ancestor._fieldDefinition.ClearMergeMemo();
+            ancestor.Current.ClearMergeMemo();
             ancestor = ancestor._parent;
         }
     }
@@ -63,7 +71,8 @@ public sealed class FieldBuilder
     /// <exception cref="ArgumentNullException">Thrown when fieldDefinition is null.</exception>
     public FieldBuilder AddField(FieldDefinition fieldDefinition)
     {
-        AddSubField(_fieldDefinition, fieldDefinition);
+        AddSubField(Current, fieldDefinition, _variableSink);
+        _owner?.InvalidateLookupCaches();
         return this;
     }
 
@@ -423,8 +432,25 @@ public sealed class FieldBuilder
     {
         ValidateFieldNameSegments(fieldName.AsSpan());
         var fieldType = type ?? Constants.DefaultFieldType;
-        var field = FieldFactory.GetOrAddField(_fieldDefinition, fieldName, fieldType, arguments, _fieldDefinition.Path, metadata);
+        if (action is null && arguments is { Count: > 0 } && _variableSink is not null)
+        {
+            if (_variableSink is OperationVariables tracked && (_pendingChild is not null || _field?._children is not null))
+                tracked.MarkReplaced();
+            Helpers.ExtractVariablesFromValue(arguments, _variableSink);
+        }
 
+        // The first simple child can stay detached until we know the final response key.
+        if (_field is null && _pendingChild is null && action is null && subFields is null &&
+            fieldName.AsSpan().IsSimpleField())
+        {
+            _pendingChild = Helpers.CreateFieldDefinition(fieldName, fieldType, null, arguments,
+                $"{_rootName}.{fieldName}", metadata);
+            return this;
+        }
+
+        var pending = action is null ? null : PrepareField(null, this, fieldName, fieldType, arguments, metadata);
+        var field = pending?.Current ??
+            FieldFactory.GetOrAddField(Current, fieldName, fieldType, arguments, Current.Path, metadata);
         // FAST PATH: Skip subFields processing if array is null or empty
         if (subFields?.Length > 0)
         {
@@ -437,18 +463,31 @@ public sealed class FieldBuilder
         // FAST PATH: Skip action processing if null
         if (action != null)
         {
-            var fieldBuilder = new FieldBuilder(field, this);
-            action(fieldBuilder);
-            // GetOrAddField above already added `field` as a child of _fieldDefinition,
-            // so _fieldDefinition._children is non-null at this point. Replace by REFERENCE (not
-            // by Name) so a same-named/different-alias sibling already in _children is never
-            // mistaken for `field`'s own slot.
-            _fieldDefinition._children!.ReplaceReference(field, fieldBuilder._fieldDefinition);
-
-            // The action may have mutated arguments anywhere in field's subtree (nested Where()/
-            // AddField calls), which GetOrAddField above could not have anticipated. _fieldDefinition
-            // is field's parent, so its memoized deep fingerprint — if any — is now stale too.
-            _fieldDefinition.ClearMergeMemo();
+            var variables = _variableSink as OperationVariables;
+            variables?.BeginCallback();
+            try
+            {
+                if (arguments is { Count: > 0 } && _variableSink is not null)
+                    Helpers.ExtractVariablesFromValue(arguments, _variableSink);
+                action(pending!);
+                pending!.AttachChild();
+                if (_configuring)
+                {
+                    pending._nextCallback = _nestedCallbacks;
+                    _nestedCallbacks = pending;
+                }
+                else
+                    pending.Bind(_owner);
+            }
+            catch
+            {
+                variables?.MarkReplaced();
+                throw;
+            }
+            finally
+            {
+                variables?.EndCallback();
+            }
         }
 
         // A captured builder can add argument-bearing fields long after its own action unwound
@@ -459,6 +498,8 @@ public sealed class FieldBuilder
             ClearAncestorMergeMemos();
         }
 
+        // A retained builder can extend a source after paths have already been resolved.
+        _owner?.InvalidateLookupCaches();
         return this;
     }
 
@@ -473,7 +514,11 @@ public sealed class FieldBuilder
     /// <returns>A new FieldBuilder instance.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static FieldBuilder Create(Dictionary<string, FieldDefinition> fieldDefinitions, string fieldName, string type = Constants.DefaultFieldType, IDictionary<string, object?>? arguments = null, Dictionary<string, object?>? metadata = null)
-        => Create(fieldDefinitions, fieldName, type, arguments, metadata, variableSink: null);
+    {
+        var builder = Create(fieldDefinitions, fieldName, type, arguments, metadata, variableSink: null);
+        builder._standalone = true;
+        return builder;
+    }
 
     /// <summary>
     /// Internal counterpart of <see cref="Create(Dictionary{string, FieldDefinition}, string, string, IDictionary{string, object?}?, Dictionary{string, object?}?)"/>
@@ -485,7 +530,7 @@ public sealed class FieldBuilder
     /// set this flows from.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static FieldBuilder Create(Dictionary<string, FieldDefinition> fieldDefinitions, string fieldName, string type, IDictionary<string, object?>? arguments, Dictionary<string, object?>? metadata, SortedSet<Variable>? variableSink)
+    internal static FieldBuilder Create(Dictionary<string, FieldDefinition> fieldDefinitions, string fieldName, string type, IDictionary<string, object?>? arguments, Dictionary<string, object?>? metadata, SortedSet<Variable>? variableSink, OperationType operationType = OperationType.Query)
     {
         // Empty/whitespace dotted segments are collapsed by FieldFactory.GetOrAddField below, the
         // same shared routine the instance AddField overloads use — so this factory no longer
@@ -496,7 +541,7 @@ public sealed class FieldBuilder
         var argumentsToUse = arguments is { Count: > 0 } ? arguments : null;
 
         // Use FieldFactory for field creation
-        var field = FieldFactory.GetOrAddField(fieldDefinitions, fieldName, type, argumentsToUse, null, metadata);
+        var field = FieldFactory.GetOrAddField(fieldDefinitions, fieldName, type, argumentsToUse, null, metadata, operationType);
 
         return new FieldBuilder(field, CreateAncestorChain(fieldDefinitions, field, variableSink), variableSink);
     }
@@ -506,7 +551,7 @@ public sealed class FieldBuilder
     /// </summary>
     /// <param name="fieldDefinition">The field definition to create the builder from.</param>
     /// <returns>A new FieldBuilder instance.</returns>
-    public static FieldBuilder Create(FieldDefinition fieldDefinition) => new(fieldDefinition);
+    public static FieldBuilder Create(FieldDefinition fieldDefinition) => new(fieldDefinition) { _standalone = true };
 
     // A dotted or complex path resolves to a nested field. Its builder can be captured and mutated
     // after a merge index has fingerprinted the root, so it needs the same ancestor chain a nested
@@ -580,7 +625,7 @@ public sealed class FieldBuilder
     /// Builds and returns the final field definition.
     /// </summary>
     /// <returns>The constructed FieldDefinition.</returns>
-    public FieldDefinition Build() => _fieldDefinition;
+    public FieldDefinition Build() => Current;
 
     /// <summary>
     /// Recursively creates and merges field definitions into the target field collection.
@@ -588,9 +633,10 @@ public sealed class FieldBuilder
     /// </summary>
     /// <param name="fields">Target field collection</param>
     /// <param name="fieldDefinition">Field definition to create/merge</param>
-    private static void RecursiveCreateField(Dictionary<string, FieldDefinition> fields, FieldDefinition fieldDefinition)
+    /// <param name="responseKey">Exact mutation root key, or null for normal query merging.</param>
+    private static void RecursiveCreateField(Dictionary<string, FieldDefinition> fields, FieldDefinition fieldDefinition, string? responseKey)
     {
-        var parentField = FieldFactory.CreateOrMergeField(fields, fieldDefinition);
+        var parentField = FieldFactory.CreateOrMergeField(fields, fieldDefinition, responseKey);
 
         // Carry over the incoming field's inline fragments, spreads, and directives (deep-cloned)
         // — CreateOrMergeField only copies name/type/alias/arguments/metadata, so without this the
@@ -639,15 +685,15 @@ public sealed class FieldBuilder
         }
     }
 
-    internal static void Include(Dictionary<string, FieldDefinition> fields, FieldDefinition fieldDefinition)
-        => RecursiveCreateField(fields, fieldDefinition);
+    internal static void Include(Dictionary<string, FieldDefinition> fields, FieldDefinition fieldDefinition, string? responseKey = null)
+        => RecursiveCreateField(fields, fieldDefinition, responseKey);
 
     internal static void Include(FieldChildren children, FieldDefinition fieldDefinition)
         => RecursiveCreateField(children, fieldDefinition);
 
     // Shared with QueryBuilder's sub-field overloads, which add children without exposing a
     // builder and so need neither a FieldBuilder nor the merge tracker its constructor creates.
-    internal static void AddSubField(FieldDefinition parent, FieldDefinition fieldDefinition)
+    internal static void AddSubField(FieldDefinition parent, FieldDefinition fieldDefinition, SortedSet<Variable>? variableSink)
     {
         ArgumentNullException.ThrowIfNull(fieldDefinition);
         // Dotted names are valid here — they are expanded into nested fields by FieldFactory,
@@ -655,7 +701,12 @@ public sealed class FieldBuilder
         ValidateFieldNameSegments(fieldDefinition.Name.AsSpan());
 
         // FieldDefinition._type is always set non-null by every constructor path.
-        FieldFactory.GetOrAddField(parent, fieldDefinition.Name, fieldDefinition._type!, fieldDefinition._arguments, parent.Path, fieldDefinition.Metadata);
+        FieldFactory.GetOrAddField(parent, fieldDefinition.Name, fieldDefinition._type!, fieldDefinition._arguments, parent.Path, fieldDefinition._metadata);
+        if (fieldDefinition._arguments is { Count: > 0 } && variableSink is not null)
+        {
+            if (variableSink is OperationVariables tracked) tracked.MarkReplaced();
+            Helpers.ExtractVariablesFromValue(fieldDefinition._arguments, variableSink);
+        }
     }
 
     private static void ValidateFieldNameSegments(ReadOnlySpan<char> fieldName)
@@ -679,11 +730,23 @@ public sealed class FieldBuilder
     /// <summary>
     /// Sets an alias for the current field.
     /// </summary>
-    /// <param name="alias">The alias to set for the field.</param>
+    /// <param name="alias">The alias to set. A blank alias clears the alias on a query selection.</param>
     /// <returns>The current FieldBuilder instance for method chaining.</returns>
     public FieldBuilder WithAlias(string alias)
     {
-        _fieldDefinition = _fieldDefinition with { Alias = alias };
+        if (_standalone)
+        {
+            Current = Current with { Alias = alias };
+            return this;
+        }
+
+        if (_owner is not null && _parent is null)
+            Current = _owner.RenameRoot(Current, alias);
+        else
+            Current._alias = string.IsNullOrWhiteSpace(alias) ? null : alias;
+        Current.ClearMergeMemo();
+        ClearAncestorMergeMemos();
+        _owner?.InvalidateLookupCaches();
 
         return this;
     }
@@ -695,7 +758,8 @@ public sealed class FieldBuilder
     /// <returns>The current FieldBuilder instance for method chaining.</returns>
     public FieldBuilder WithType(string type)
     {
-        _fieldDefinition = _fieldDefinition with { Type = type };
+        if (_standalone) Current = Current with { };
+        Current.ChangeType(type);
 
         return this;
     }
@@ -707,9 +771,9 @@ public sealed class FieldBuilder
     /// <returns>The current FieldBuilder instance for method chaining.</returns>
     public FieldBuilder WithMetadata(Dictionary<string, object> metadata)
     {
-        var mergedMetadata = Helpers.MergeMetadata(_fieldDefinition._metadata, metadata);
+        var mergedMetadata = Helpers.MergeMetadata(Current._metadata, metadata);
 
-        _fieldDefinition.Metadata = mergedMetadata;
+        Current.Metadata = mergedMetadata;
 
         return this;
     }
@@ -722,19 +786,11 @@ public sealed class FieldBuilder
     /// <returns>The current FieldBuilder instance for method chaining.</returns>
     public FieldBuilder Where(string key, object? value)
     {
-        // Ensure that _arguments exist (lazy initialization)
-        if (_fieldDefinition._arguments is null)
-        {
-            _fieldDefinition = _fieldDefinition with
-            {
-                _arguments = new(StringComparer.OrdinalIgnoreCase),
-                _deepArgumentFingerprint = null,
-                _subtreeHasAnyArguments = null,
-            };
-        }
+        // Keep the field attached to its owner even when a captured builder adds its first argument.
+        Current._arguments ??= new SortedList<string, object?>(1, StringComparer.OrdinalIgnoreCase);
 
         // Determine the final value: merge dictionaries if both are dictionaries, otherwise set/override
-        _fieldDefinition._arguments[key] = _fieldDefinition._arguments.TryGetValue(key, out var existingValue)
+        Current._arguments[key] = Current._arguments.TryGetValue(key, out var existingValue)
             ? (existingValue, value) switch
             {
                 // Both values are dictionaries - merge them recursively
@@ -746,10 +802,14 @@ public sealed class FieldBuilder
             }
             : value; // Key doesn't exist - set the value
 
-        // Mutating arguments in place (above) invalidates any memoized fingerprint on this field —
-        // including the case where _arguments already existed and only its contents changed.
-        _fieldDefinition._deepArgumentFingerprint = null;
-        _fieldDefinition._subtreeHasAnyArguments = null;
+        if (_variableSink is not null)
+        {
+            if (existingValue is not null && _variableSink is OperationVariables variables)
+                variables.MarkReplaced();
+            Helpers.ExtractVariablesFromValue(value, _variableSink);
+        }
+
+        Current.ClearMergeMemo();
 
         // This field's own memo is cleared above, but a captured, since-detached FieldBuilder (the
         // Action<FieldBuilder> that produced it already returned) means AddFieldCore's own cascading
@@ -758,8 +818,6 @@ public sealed class FieldBuilder
         // has this field in its merge-relevant subtree, so their memoized deep fingerprints are
         // equally stale and must be cleared explicitly here.
         ClearAncestorMergeMemos();
-
-        _fieldDefinition.InvalidateMergeIndex();
 
         return this;
     }
@@ -791,7 +849,7 @@ public sealed class FieldBuilder
         }
         ArgumentNullException.ThrowIfNull(action);
 
-        var fragment = _fieldDefinition.GetOrAddInlineFragment(typeName);
+        var fragment = Current.GetOrAddInlineFragment(typeName);
         PopulateFragmentSurface($"__inline_fragment_{typeName}", fragment.GetOrCreateFieldsStore(),
             ref fragment._fragments, ref fragment._spreadFragments, ref fragment._directives, action, _variableSink);
 
@@ -805,11 +863,8 @@ public sealed class FieldBuilder
     /// <see cref="QueryBuilder.AddFragment"/> so the aliasing rules live in one place.
     /// </summary>
     /// <remarks>
-    /// The final state is read from the builder's CURRENT field definition, not the original
-    /// surface: fluent calls like <see cref="Where"/>/<see cref="WithAlias"/>/<see cref="WithType"/>
-    /// replace the definition with a <c>with</c> record copy, so maps first created after such
-    /// a call exist only on the copy. The <c>_children</c> store needs no reflect-back — it is
-    /// created non-null up front and `with` copies carry the same reference.
+    /// The child store is shared from the start. Fragment maps and directives may first be
+    /// allocated inside the callback, so the caller receives those collections on return.
     /// <para>
     /// <paramref name="directives"/> writes back <c>IncludeIf</c>/<c>SkipIf</c>/<c>Directive</c>
     /// calls made directly on the lambda's top-level builder into the caller's own directive store
@@ -838,12 +893,26 @@ public sealed class FieldBuilder
         };
 
         var builder = new FieldBuilder(surface, variableSink: variableSink);
-        action(builder);
+        var variables = variableSink as OperationVariables;
+        variables?.BeginCallback();
+        try
+        {
+            action(builder);
 
-        var final = builder._fieldDefinition;
-        fragments = final._fragments;
-        spreadFragments = final._spreadFragments;
-        directives = final._directives;
+            var final = builder.Current;
+            fragments = final._fragments;
+            spreadFragments = final._spreadFragments;
+            directives = final._directives;
+        }
+        catch
+        {
+            variables?.MarkReplaced();
+            throw;
+        }
+        finally
+        {
+            variables?.EndCallback();
+        }
     }
 
     /// <summary>
@@ -864,7 +933,7 @@ public sealed class FieldBuilder
             throw new ArgumentException("Spread fragment name cannot be null or whitespace.", nameof(name));
         }
 
-        _fieldDefinition.AddSpreadFragment(name);
+        Current.AddSpreadFragment(name);
         return this;
     }
 
@@ -970,13 +1039,24 @@ public sealed class FieldBuilder
             throw new ArgumentException("Directive name cannot consist only of '@' characters.", nameof(name));
         }
 
-        if (arguments?.Count > 0 && _variableSink is not null)
+        return AttachDirective(new FieldDirective(normalizedName, arguments), promote: true);
+    }
+
+    private FieldBuilder AttachDirective(FieldDirective directive, bool promote)
+    {
+        if (directive.Name is "include" or "skip" && _variableSink is OperationVariables tracked &&
+            Current._directives?.Exists(d => d.Name == directive.Name) == true)
         {
-            Helpers.ExtractVariablesFromValue(arguments, _variableSink);
+            tracked.MarkReplaced();
         }
 
-        _fieldDefinition.AddDirective(new FieldDirective(normalizedName, arguments));
-        InvalidateMergeMemoIfConditional(normalizedName);
+        Current.AddDirective(directive);
+        InvalidateMergeMemoIfConditional(directive.Name);
+
+        if (promote && _variableSink is not null)
+        {
+            Helpers.ExtractVariablesFromValue(directive.Arguments, _variableSink);
+        }
         return this;
     }
 
@@ -1003,16 +1083,12 @@ public sealed class FieldBuilder
         {
             ["if"] = new Variable(name, "Boolean!"),
         };
-        _fieldDefinition.AddDirective(new FieldDirective(directiveName, arguments));
-        InvalidateMergeMemoIfConditional(directiveName);
-        return this;
+        return AttachDirective(new FieldDirective(directiveName, arguments) { IsUntypedCondition = true }, promote: false);
     }
 
     // Shared helper for the Variable-typed IncludeIf/SkipIf overloads — validates that the
     // variable's declared type reduces to a Boolean per the GraphQL spec's requirement for the
-    // `if` argument of @include/@skip, attaches the directive, and — unlike AddIfDirective(string,
-    // string) — promotes the variable into the owning operation's signature via the same
-    // Helpers.ExtractVariablesFromValue path field-argument Variables already use.
+    // `if` argument, attaches the directive, and promotes the variable into the operation signature.
     private FieldBuilder AddIfDirective(string directiveName, Variable condition)
     {
         if (!IsBooleanType(condition.Type))
@@ -1026,18 +1102,7 @@ public sealed class FieldBuilder
         {
             ["if"] = condition,
         };
-        _fieldDefinition.AddDirective(new FieldDirective(directiveName, arguments));
-        InvalidateMergeMemoIfConditional(directiveName);
-
-        // Same promotion path field-argument Variables already use (Helpers.ExtractVariablesFromValue
-        // adds the Variable to the set, deduping via Variable's value equality) rather than a
-        // parallel mechanism.
-        if (_variableSink is not null)
-        {
-            Helpers.ExtractVariablesFromValue(condition, _variableSink);
-        }
-
-        return this;
+        return AttachDirective(new FieldDirective(directiveName, arguments), promote: true);
     }
 
     private static bool IsBooleanType(string type)
@@ -1051,9 +1116,9 @@ public sealed class FieldBuilder
             return;
         }
 
-        _fieldDefinition._deepArgumentFingerprint = null;
-        _fieldDefinition._subtreeHasAnyArguments = null;
+        Current._deepArgumentFingerprint = null;
+        Current._subtreeHasAnyArguments = null;
         ClearAncestorMergeMemos();
-        _fieldDefinition.InvalidateMergeIndex();
+        Current.InvalidateMergeIndex();
     }
 }

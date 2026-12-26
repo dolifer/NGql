@@ -78,8 +78,8 @@ Then `/ngql:ngql build me a query for…` from any project. Two channels — `ng
 ## Quick Start
 
 > All sample output blocks below are pasted verbatim from `QueryBuilder.ToString()`.
-> Field order follows insertion-independent canonical sorting (alphabetical, with aliased
-> duplicates appended after the un-aliased one).
+> Top-level mutation fields render in the order you add them. Other selections sort
+> alphabetically, with aliased duplicates following the unaliased field.
 
 ### 1. Build a Simple Query
 
@@ -271,6 +271,9 @@ query TypedFields{
 Use `alias:name` syntax inside any segment of a dotted path to alias the corresponding
 node. Subsequent additions that share the same path **merge into the same node**, so
 adding more subfields under an aliased root accumulates them under that single alias.
+Root aliases are case-sensitive. For example, `b:user` and `B:user` identify separate
+selections. Assigning the same explicit alias to different root fields throws
+`InvalidOperationException`.
 
 <table>
 <tr><th>C#</th><th>GraphQL</th></tr>
@@ -424,7 +427,7 @@ query UserProfile{
 
 | Strategy | Behavior | Use Case |
 |----------|----------|----------|
-| `MergeByDefault` | Default — append fragments without alias collision detection | Compose disjoint fragments |
+| `MergeByDefault` | Merge fragments and reject conflicting explicit root aliases | Compose disjoint fragments |
 | `MergeByFieldPath` | Merge compatible same-path fields; auto-alias on argument conflict | Optimize overlapping queries |
 | `NeverMerge` | Each fragment becomes its own auto-aliased copy | Force separation |
 
@@ -616,6 +619,17 @@ query FullProfile{
 </td></tr>
 </table>
 
+### Preserving fields under a node
+
+Use `PreserveAtPath("userId", "edges.node")` to keep `userId` under
+`edges.node` across matching roots. Use
+`PreserveAtPathInRoot("userId", "edges.node", "users")` to limit the
+selection to `users`.
+
+On the same preservation builder, repeated requests reuse the resolved path.
+Call order still matters. If you preserve a whole node and then request one
+of its children again, the child selection narrows the projection as usual.
+
 ### Role-Based Field Filtering
 
 <table>
@@ -705,7 +719,31 @@ supported. This path uses reflection on `T` once per call.
 
 ## Mutations and Subscriptions
 
-`QueryBuilder.CreateMutationBuilder(name)` and `QueryBuilder.CreateSubscriptionBuilder(name)` expose the same fluent surface as queries — `AddField`, `Include`, variables, merging and preservation all work the same way. Only the operation keyword differs.
+`QueryBuilder.CreateMutationBuilder(name)` and `QueryBuilder.CreateSubscriptionBuilder(name)` support the same fluent methods as queries, including `AddField`, `Include`, merging and preservation.
+
+Add top-level mutation fields in the order the server should execute them. For example, adding `publishPost` before `archivePost` keeps that order in the rendered mutation. Preserving a subset keeps the operation type and the relative order of those mutation fields.
+
+To call the same mutation twice, give each call a distinct alias using `alias:name` or `WithAlias()`. Use the exact alias to look up a call in `mutation.Definition.Fields` or select it with `Preserve`. For a single aliased call such as `first:archivePost`, lookup by the original field name (`Fields["archivePost"]`) still works. Enumeration and JSON retain the original field name when it identifies a single call unambiguously.
+
+An alias identifies a single response. Reusing it for a different mutation in the same selection or a default `Include()` throws `InvalidOperationException`. Choose separate aliases for those writes.
+
+```csharp
+var archive = QueryBuilder.CreateMutationBuilder("ArchivePosts")
+    .AddField("first:archivePost", new Dictionary<string, object?> { ["id"] = 42 }, new[] { "id" })
+    .AddField("archivePost", new Dictionary<string, object?> { ["id"] = 17 },
+        field => field.WithAlias("second").AddField("id"));
+```
+
+```graphql
+mutation ArchivePosts{
+    first:archivePost(id:42){
+        id
+    }
+    second:archivePost(id:17){
+        id
+    }
+}
+```
 
 <table>
 <tr><th>C#</th><th>GraphQL</th></tr>
@@ -862,7 +900,7 @@ QueryBuilder.CreateDefaultBuilder("Q", MergingStrategy.MergeByFieldPath);
 // Force every fragment into its own aliased field
 QueryBuilder.CreateDefaultBuilder("Q", MergingStrategy.NeverMerge);
 
-// Default — append fragments without alias-conflict detection
+// Default — merge fragments and reject conflicting explicit root aliases
 QueryBuilder.CreateDefaultBuilder("Q");
 // or explicitly:
 QueryBuilder.CreateDefaultBuilder("Q", MergingStrategy.MergeByDefault);
@@ -904,6 +942,33 @@ query DualLookup($userId:ID!){
 </table>
 
 ---
+
+## Hashing a query
+
+Use `query.GetQueryHash()` for comparisons or dictionary keys. It returns an immutable `QueryHash` value that compares all 32 bytes of the SHA-256 digest. It works on both `QueryBuilder` and `QueryDefinition`.
+
+```csharp
+var query = QueryBuilder.CreateDefaultBuilder("Q").AddField("user.id");
+QueryHash key = query.GetQueryHash();
+var documents = new Dictionary<QueryHash, string> { [key] = query.ToString() };
+
+var sameQuery = QueryBuilder.CreateDefaultBuilder("Q").AddField("user.id");
+bool cached = documents.ContainsKey(sameQuery.GetQueryHash()); // true
+```
+
+Each call reads the current operation, selections, arguments, directives, fragments, variable declarations and metadata. Editing the query leaves earlier keys intact. Call `GetQueryHash()` again to get the updated key. The digest can depend on insertion order and can change between library versions. Values supplied separately at execution time are outside the query definition.
+
+| When you need | Use |
+| --- | --- |
+| A comparable value | `query.GetQueryHash()` |
+| A hexadecimal string | `key.ToString()` |
+| Bytes from an existing key | `key.CopyTo(destination)` |
+| A new byte array | `query.Definition.ComputeHash()` |
+| A digest written directly to a buffer | `query.Definition.TryComputeHash(destination, out var written)` |
+
+Use a buffer of at least `QueryHash.SizeInBytes` bytes. A short buffer makes `TryComputeHash` return `false` and set `written` to zero without writing anything. `QueryDefinition.GetHashCode()` remains the ordinary .NET record hash.
+
+After the thread's encoder warms up, hashing a newly built query can avoid managed allocations. Query construction, larger buffers, extra variable declarations and custom values that require serialization can still allocate.
 
 ## Performance Notes
 

@@ -103,7 +103,7 @@ public class StaleFingerprintMemoTests
         // still lose its memoized fingerprint once the nested action completes.
         var root = CreateDefaultBuilder("Root", MergingStrategy.MergeByFieldPath);
 
-        QueryBuilder NestedFragment(string name, string filter) =>
+        static QueryBuilder NestedFragment(string name, string filter) =>
             CreateDefaultBuilder(name, MergingStrategy.MergeByFieldPath)
                 .AddField("bo", b => b.AddField("leaf", new Dictionary<string, object?> { ["filter"] = filter }));
 

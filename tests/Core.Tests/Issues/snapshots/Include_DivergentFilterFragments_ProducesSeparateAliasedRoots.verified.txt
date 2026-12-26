@@ -3,7 +3,7 @@ query Root{
         entity{
             edges{
                 node{
-                    playerId(filter:"segment0")
+                    userId(filter:"segment0")
                 }
             }
         }
@@ -12,7 +12,7 @@ query Root{
         entity{
             edges{
                 node{
-                    playerId(filter:"segment1")
+                    userId(filter:"segment1")
                 }
             }
         }
@@ -21,7 +21,7 @@ query Root{
         entity{
             edges{
                 node{
-                    playerId(filter:"segment2")
+                    userId(filter:"segment2")
                 }
             }
         }
@@ -30,7 +30,7 @@ query Root{
         entity{
             edges{
                 node{
-                    playerId(filter:"segment3")
+                    userId(filter:"segment3")
                 }
             }
         }
@@ -39,7 +39,7 @@ query Root{
         entity{
             edges{
                 node{
-                    playerId(filter:"segment4")
+                    userId(filter:"segment4")
                 }
             }
         }
