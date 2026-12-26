@@ -621,9 +621,9 @@ query FullProfile{
 
 ### Preserving fields under a node
 
-Use `PreserveAtPath("playerId", "edges.node")` to keep `playerId` under
+Use `PreserveAtPath("userId", "edges.node")` to keep `userId` under
 `edges.node` across matching roots. Use
-`PreserveAtPathInRoot("playerId", "edges.node", "users")` to limit the
+`PreserveAtPathInRoot("userId", "edges.node", "users")` to limit the
 selection to `users`.
 
 On the same preservation builder, repeated requests reuse the resolved path.

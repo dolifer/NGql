@@ -15,7 +15,7 @@ public class PreserveAtPathBenchmark
     public void Setup()
     {
         _source = QueryBuilder.CreateDefaultBuilder("Q")
-            .AddField("users.edges.node.playerId")
+            .AddField("users.edges.node.userId")
             .AddField("users.edges.node.privateField");
         for (var i = 0; i < _fields.Length; i++)
         {
@@ -31,7 +31,7 @@ public class PreserveAtPathBenchmark
     private void Verify(PreservationBuilder actual, int fieldCount, bool includeId)
     {
         var expected = PreservationBuilder.Create(_source);
-        if (includeId) expected.Preserve("users.edges.node.playerId");
+        if (includeId) expected.Preserve("users.edges.node.userId");
         for (var i = 0; i < fieldCount; i++)
             expected.Preserve($"users.edges.node.{_fields[i]}");
         if (actual.Build().ToString() != expected.Build().ToString())
@@ -44,7 +44,7 @@ public class PreserveAtPathBenchmark
     {
         var builder = PreservationBuilder.Create(_source);
         for (var i = 0; i < _fields.Length; i++)
-            builder.PreserveAtPath("playerId", Node);
+            builder.PreserveAtPath("userId", Node);
         return builder;
     }
 
@@ -53,7 +53,7 @@ public class PreserveAtPathBenchmark
     {
         var builder = PreservationBuilder.Create(_source);
         for (var i = 0; i < _fields.Length / 2; i++)
-            builder.PreserveAtPath("playerId", Node).PreserveAtPath(_fields[i], Node);
+            builder.PreserveAtPath("userId", Node).PreserveAtPath(_fields[i], Node);
         return builder;
     }
 
