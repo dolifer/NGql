@@ -128,24 +128,13 @@ internal sealed class QueryMap
         Justification = "Runs on every GetPathTo cache miss — a plain foreach over Dictionary.Values uses the struct enumerator and avoids the FirstOrDefault closure + interface enumerator allocations.")]
     private static FieldDefinition? FindRootField(QueryDefinition queryDefinition, string rootPath)
     {
-        if (queryDefinition.FieldsInternal.TryGetValue(rootPath, out var field))
-        {
+        var roots = queryDefinition.FieldsInternal;
+        if (roots.TryGetValue(rootPath, out var field) && field._effectiveName == rootPath)
             return field;
-        }
 
-        if (queryDefinition.OperationType == OperationType.Mutation)
-            return FindMutationRoot(queryDefinition.FieldsInternal, rootPath);
-
-        foreach (var candidate in queryDefinition.FieldsInternal.Values)
-        {
-            if (string.Equals(candidate.Alias, rootPath, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(candidate.Name, rootPath, StringComparison.OrdinalIgnoreCase))
-            {
-                return candidate;
-            }
-        }
-
-        return null;
+        return queryDefinition.OperationType == OperationType.Mutation
+            ? FindMutationRoot(roots, rootPath)
+            : PreserveExtensions.FindFieldByNameOrAlias(roots, rootPath)?.Value;
     }
 
     // Each alias is a distinct write. A bare field name may stand in for an alias only

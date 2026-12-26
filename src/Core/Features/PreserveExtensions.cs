@@ -23,6 +23,8 @@ internal static class PreserveExtensions
 
         var newQuery = QueryBuilder.CreateDefaultBuilder(query.Definition.Name);
         newQuery.Definition.OperationType = query.Definition.OperationType;
+        if (query.Definition._fields?.Comparer is QueryKeyComparer comparer)
+            newQuery.Definition._fields = new(comparer);
         
         // Copy merging strategy and metadata
         newQuery.Definition.MergingStrategy = query.Definition.MergingStrategy;
@@ -56,7 +58,7 @@ internal static class PreserveExtensions
         CopyReferencedNamedFragments(query.Definition, newQuery.Definition);
 
         // Extract variables from all preserved fields
-        ExtractVariables(newQuery.Definition, newQuery.Definition.Variables);
+        ExtractVariables(newQuery.Definition, newQuery.Definition.VariableSink, query.Definition.ActiveVariables);
 
         return newQuery;
     }
@@ -302,11 +304,13 @@ internal static class PreserveExtensions
         }
 
         KeyValuePair<string, FieldDefinition>? fallback = null;
+        KeyValuePair<string, FieldDefinition>? response = null;
         foreach (var kvp in fields!)
         {
             var field = kvp.Value;
-            if (nameOrAlias.Equals(field._effectiveName.AsSpan(), StringComparison.OrdinalIgnoreCase))
-                return kvp;
+            if (nameOrAlias.SequenceEqual(field._effectiveName)) return kvp;
+            if (response is null && nameOrAlias.Equals(field._effectiveName.AsSpan(), StringComparison.OrdinalIgnoreCase))
+                response = kvp;
 
             // A dictionary key can be an aliased root's original name. A later root
             // with that response key wins over the backwards-compatible name lookup.
@@ -315,60 +319,83 @@ internal static class PreserveExtensions
                 fallback = kvp;
         }
 
-        return fallback;
+        return response ?? fallback;
     }
 
     // Named fragments are stored separately from their spreads. Visit each definition once,
     // even when it is spread in several places or the spreads form a cycle.
-    internal static void ExtractVariables(QueryDefinition definition, SortedSet<Variable> variables)
+    internal static void ExtractVariables(QueryDefinition definition, SortedSet<Variable> variables,
+        OperationVariables? declarations = null)
     {
         foreach (var field in definition.FieldsInternal.Values)
         {
-            ExtractVariablesFromField(field, variables);
+            ExtractVariablesFromField(field, variables, declarations);
         }
 
         if (definition._namedFragments is null) return;
         foreach (var fragment in definition._namedFragments.Values)
         {
-            ExtractSelectionVariables(fragment._fields, fragment._fragments, variables);
+            ExtractSelectionVariables(fragment._fields, fragment._fragments, variables, declarations);
         }
     }
 
-    private static void ExtractVariablesFromField(FieldDefinition field, SortedSet<Variable> variables)
+    private static void ExtractVariablesFromField(FieldDefinition field, SortedSet<Variable> variables,
+        OperationVariables? declarations)
     {
         if (field._arguments?.Count > 0)
         {
             Helpers.ExtractVariablesFromValue(field._arguments, variables);
         }
-        ExtractDirectiveVariables(field._directives, variables);
-        ExtractSelectionVariables(field._children, field._fragments, variables);
+        ExtractDirectiveVariables(field._directives, variables, declarations);
+        ExtractSelectionVariables(field._children, field._fragments, variables, declarations);
     }
 
     private static void ExtractSelectionVariables(FieldChildren? fields,
-        Dictionary<string, InlineFragmentDefinition>? fragments, SortedSet<Variable> variables)
+        Dictionary<string, InlineFragmentDefinition>? fragments, SortedSet<Variable> variables,
+        OperationVariables? declarations)
     {
         if (fields is not null)
         {
             foreach (var field in fields.AsSpan())
             {
-                ExtractVariablesFromField(field, variables);
+                ExtractVariablesFromField(field, variables, declarations);
             }
         }
 
         if (fragments is null) return;
         foreach (var fragment in fragments.Values)
         {
-            ExtractDirectiveVariables(fragment._directives, variables);
-            ExtractSelectionVariables(fragment._fields, fragment._fragments, variables);
+            ExtractDirectiveVariables(fragment._directives, variables, declarations);
+            ExtractSelectionVariables(fragment._fields, fragment._fragments, variables, declarations);
         }
     }
 
-    private static void ExtractDirectiveVariables(List<FieldDirective>? directives, SortedSet<Variable> variables)
+    private static void ExtractDirectiveVariables(List<FieldDirective>? directives, SortedSet<Variable> variables,
+        OperationVariables? declarations)
     {
         if (directives is null) return;
         foreach (var directive in directives)
         {
+            if (directive.IsUntypedCondition && directive.Arguments?["if"] is Variable condition)
+            {
+                if (variables is OperationVariables.LiveReferences live) live.AddCondition(condition.Name);
+                else if (variables is OperationVariables target)
+                    target.Promote(ResolveCondition(condition, declarations));
+                continue;
+            }
             Helpers.ExtractVariablesFromValue(directive.Arguments, variables);
         }
+    }
+
+    // The string overload stores Boolean! as a placeholder. Preserve the type declared by
+    // the source operation even when the selection containing the typed use is omitted.
+    private static Variable ResolveCondition(Variable condition, OperationVariables? declarations)
+    {
+        if (declarations is null) return condition;
+        foreach (var variable in declarations)
+        {
+            if (variable.Name == condition.Name) return variable;
+        }
+        return condition;
     }
 }

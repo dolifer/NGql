@@ -9,24 +9,30 @@ namespace NGql.Core.Tests.Abstractions;
 public class SerializationTests
 {
     [Fact]
-    public void Serialize_PlainSelection_OmitsEmptyCollections()
+    public void Serialize_PlainSelection_WritesEmptyCollectionsUnderOriginalNames()
     {
         var query = QueryBuilder.CreateDefaultBuilder("Q").AddField("user.id");
 
         var json = JsonSerializer.Serialize(query.Definition);
 
-        json.Should().NotContain("{}").And.NotContain("[]");
+        using var document = JsonDocument.Parse(json);
+        var leaf = document.RootElement.GetProperty("fields").GetProperty("user")
+            .GetProperty("fields").GetProperty("id");
+        leaf.GetProperty("fields").GetRawText().Should().Be("{}");
+        leaf.GetProperty("arguments").GetRawText().Should().Be("{}");
+        leaf.GetProperty("metadata").GetRawText().Should().Be("{}");
+        leaf.GetProperty("inlineFragments").GetRawText().Should().Be("{}");
+        leaf.GetProperty("spreadFragments").GetRawText().Should().Be("[]");
+        leaf.GetProperty("directives").GetRawText().Should().Be("[]");
     }
 
     [Fact]
-    public void Serialize_PlainSelection_LeavesMetadataUnallocated()
+    public void Serialize_EmptyOperation_PreservesWireFormat()
     {
-        var query = QueryBuilder.CreateDefaultBuilder("Q").AddField("user.id");
+        var query = QueryBuilder.CreateDefaultBuilder("Q");
 
-        JsonSerializer.Serialize(query.Definition);
-
-        query.Definition.Fields["user"]._metadata.Should().BeNull();
-        query.Definition._metadata.Should().BeNull();
+        JsonSerializer.Serialize(query.Definition).Should().Be(
+            """{"name":"Q","description":"","fields":{},"metadata":{},"namedFragments":{},"mergingStrategy":0}""");
     }
 
     [Fact]

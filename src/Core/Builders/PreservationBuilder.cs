@@ -31,8 +31,24 @@ public sealed class PreservationBuilder
     private PreservationBuilder(QueryBuilder sourceQuery)
     {
         _sourceQuery = sourceQuery ?? throw new ArgumentNullException(nameof(sourceQuery));
-        _pathsToPreserve = new HashSet<string>(sourceQuery.Definition.OperationType == OperationType.Mutation
-            ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+        // Even the first alias can differ only in case from a sibling stored under its name.
+        var fields = sourceQuery.Definition.FieldsInternal;
+        var exactRoots = sourceQuery.Definition.OperationType == OperationType.Mutation ||
+            fields.Comparer is Abstractions.QueryKeyComparer ||
+            (fields.Count > 1 && HasCaseDistinctAliases(fields));
+        _pathsToPreserve = new HashSet<string>(exactRoots ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static bool HasCaseDistinctAliases(Dictionary<string, Abstractions.FieldDefinition> fields)
+    {
+        HashSet<string>? aliases = null;
+        foreach (var field in fields.Values)
+        {
+            if (field._alias is not { } alias) continue;
+            aliases ??= new(StringComparer.OrdinalIgnoreCase);
+            if (!aliases.Add(alias)) return true;
+        }
+        return false;
     }
 
     /// <summary>Creates a new <see cref="PreservationBuilder"/> over <paramref name="query"/>.</summary>
@@ -140,9 +156,6 @@ public sealed class PreservationBuilder
     /// <param name="nodePath">Dotted path identifying which parent node to scope to, resolved under <paramref name="root"/> only.</param>
     /// <param name="root">Alias-or-name of the single query root to scope preservation to.</param>
     /// <returns>This builder, for chaining.</returns>
-    [System.Diagnostics.CodeAnalysis.SuppressMessage(
-        "Major Code Smell", "S3267:Loops should be simplified using the \"Where\" LINQ method",
-        Justification = "Plain foreach over Dictionary.Values avoids the Where enumerator allocation on this lookup.")]
     public PreservationBuilder PreserveAtPathInRoot(string fieldPath, string nodePath, string root)
     {
         if (string.IsNullOrWhiteSpace(fieldPath) || string.IsNullOrWhiteSpace(nodePath) || string.IsNullOrWhiteSpace(root))
@@ -154,17 +167,12 @@ public sealed class PreservationBuilder
         var lastSegment = lastIndex == -1 ? nodePath : nodePath.Substring(lastIndex + 1);
         var fieldPathHasDot = fieldPath.Contains('.');
 
-        foreach (var rootField in _sourceQuery.Definition.FieldsInternal.Values)
-        {
-            var rootName = rootField.Alias ?? rootField.Name;
-            if (!_sourceQuery.Definition.FieldsInternal.Comparer.Equals(rootName, root))
-            {
-                continue;
-            }
-
+        var roots = _sourceQuery.Definition.FieldsInternal;
+        var rootField = _sourceQuery.Definition.OperationType == OperationType.Mutation
+            ? roots.GetValueOrDefault(root)
+            : PreserveExtensions.FindFieldByNameOrAlias(roots, root)?.Value;
+        if (rootField is not null && string.Equals(rootField._effectiveName, root, StringComparison.OrdinalIgnoreCase))
             PreserveAtPathForRoot(rootField, fieldPath, nodePath, lastSegment, fieldPathHasDot);
-            break;
-        }
 
         return this;
     }

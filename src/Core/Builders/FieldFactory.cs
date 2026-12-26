@@ -25,6 +25,14 @@ internal static class FieldFactory
         // lookup followed by an append. Independent dictionaries can still run in parallel.
         lock (fieldDefinitions)
         {
+            if (operationType == OperationType.Mutation && fieldDefinitions.Count > 0)
+            {
+                var trimmed = Helpers.ParseFieldTypeFromPath(fieldPath, type, out _);
+                ExtractNextSegment(trimmed, out var root, out _);
+                if (!root.HasAlias)
+                    EnsureMutationKeyIsFree(fieldDefinitions, root.Name, root.Name);
+            }
+
             if (fieldPath.IsSimpleField())
                 return fieldDefinitions.GetOrAddSimpleField(fieldPath, fieldType, arguments, parentPath, metadata);
 
@@ -515,15 +523,36 @@ internal static class FieldFactory
            (TryGetRootFieldBySpan(roots, name, out var first, out _) && first._alias is not null &&
             !alias.SequenceEqual(first._alias));
 
-    // An explicit alias:name must not take over a response key that selects another field.
-    internal static void EnsureAliasIsFree(Dictionary<string, FieldDefinition> roots, ReadOnlySpan<char> name, ReadOnlySpan<char> alias)
+    // Query aliases can live under their field name, so a dictionary probe alone misses
+    // the first alias. Mutation roots are always indexed by exact response key.
+    internal static void EnsureAliasIsFree(Dictionary<string, FieldDefinition> roots, ReadOnlySpan<char> name,
+        ReadOnlySpan<char> alias, OperationType operation)
     {
-        if (TryGetRootFieldBySpan(roots, alias, out var owner, out _) &&
-            roots.Comparer.Equals(owner._effectiveName, alias.ToString()) &&
-            !name.Equals(owner.Name, StringComparison.OrdinalIgnoreCase))
+        if (operation == OperationType.Mutation)
         {
-            throw ResponseKeyConflict(alias, owner.Name);
+            EnsureMutationKeyIsFree(roots, name, alias);
+            return;
         }
+
+        // A secondary alias also needs its own storage key. A primary alias can use
+        // a released response key because the field itself is stored by name.
+        if (TryGetRootFieldBySpan(roots, alias, out var stored, out _) &&
+            alias.SequenceEqual(stored.Name) && !name.Equals(stored.Name, StringComparison.OrdinalIgnoreCase) &&
+            UseAliasAsRootKey(roots, operation, name, alias))
+            throw ResponseKeyConflict(alias, stored.Name);
+
+        foreach (var owner in roots.Values)
+        {
+            if (alias.SequenceEqual(owner._effectiveName) && !name.Equals(owner.Name, StringComparison.OrdinalIgnoreCase))
+                throw ResponseKeyConflict(alias, owner.Name);
+        }
+    }
+
+    private static void EnsureMutationKeyIsFree(Dictionary<string, FieldDefinition> roots, ReadOnlySpan<char> name,
+        ReadOnlySpan<char> key)
+    {
+        if (TryGetRootFieldBySpan(roots, key, out var owner, out _) && !name.SequenceEqual(owner.Name))
+            throw ResponseKeyConflict(key, owner.Name);
     }
 
     internal static InvalidOperationException ResponseKeyConflict(ReadOnlySpan<char> key, string owner)
@@ -543,7 +572,7 @@ internal static class FieldFactory
             if (!segment.Name.IsWhiteSpace())
             {
                 if (parentField is null && segment.HasAlias)
-                    EnsureAliasIsFree(fieldDefinitions, segment.Name, segment.Alias);
+                    EnsureAliasIsFree(fieldDefinitions, segment.Name, segment.Alias, operationType);
 
                 // A mutation executes once per distinct root response key. Keep that same key
                 // in descendant paths so a captured builder can find the correct ancestor.

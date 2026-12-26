@@ -9,10 +9,9 @@ The companion Claude Code Skill is versioned independently — see [`.claude/ski
 ## [Unreleased]
 
 ### Changed
-- `QueryDefinition.Fields` now indexes mutation roots by their case-sensitive response key. For `first:archivePost`, use `Fields["first"]`. Unaliased mutation fields still use the field name.
+- `QueryDefinition.Fields` still supports lookup by the original mutation field name. When several calls share a field name, use their exact aliases to select them individually.
 - Repeated field callbacks reuse existing roots for simple selections. Reading unchanged variables avoids a per-call allocation, and preservation uses the child index on .NET 9 and 10.
-- `System.Text.Json` serialization of the query model no longer writes empty collections (`fields`, `arguments`, `metadata`, `directives`, `inlineFragments`, `spreadFragments`, `namedFragments`), and no longer attaches an empty metadata dictionary to each field. The public properties still return empty collections.
-- When one field is selected under several aliases, `Preserve` by field name keeps only the first alias. Preserve each response key to keep them all.
+- Use each response key with `Preserve` to keep multiple aliases of the same field.
 
 ### Fixed
 - Top-level mutation fields now render in insertion order. Both `WithAlias()` and `alias:name` keep distinct calls to the same mutation separate, including their arguments and selections. Nested selections retain their usual sorting.
@@ -21,7 +20,9 @@ The companion Claude Code Skill is versioned independently — see [`.claude/ski
 - `PreservationBuilder` keeps the operation type, sibling aliases and variables referenced inside inline fragments. Scoped preservation follows the selected alias even when another field has the same underlying name.
 - Replacing an `@include` or `@skip` condition removes the previous automatic variable declaration when it is no longer used.
 - `dotnet-ngql` preserves the precision of JSON numbers supplied with `--var`, including large integer IDs.
-- An explicit `alias:name` that reuses another field's response key now throws instead of adding to that field or producing a duplicate key.
+- Conflicting response keys are rejected before a mutation can overwrite another write's arguments or selections.
+- Standalone `FieldBuilder.Create` builders preserve the caller's field when changing alias or type. The query model retains its public JSON properties, including empty collections, for reflection and source-generated serialization.
+- Replacing arguments or rejecting a field callback no longer leaves unused automatic variables in the operation.
 - Query field callbacks can extend a selection by its response key, such as an auto-alias like `user_1`.
 - Field callbacks match existing children like path-based `AddField`, so differences in casing or an alias no longer add a second selection.
 - Adding to a preserved alias extends it, and `MergeByFieldPath` prefers the selection with the same response key.

@@ -12,6 +12,7 @@ namespace NGql.Core.Abstractions;
 public sealed record QueryDefinition(string Name, string Description = "")
 {
     internal Dictionary<string, FieldDefinition>? _fields;
+    private RootFields? _publicFields;
     internal OperationVariables? _variables;
     internal Dictionary<string, object?>? _metadata;
     internal Dictionary<string, NamedFragmentDefinition>? _namedFragments;
@@ -44,24 +45,45 @@ public sealed record QueryDefinition(string Name, string Description = "")
 
     /// <summary>
     ///     The collection of fields related to <see cref="QueryDefinition"/>.
-    ///     Mutation roots are keyed by their case-sensitive response key (alias or field name).
+    ///     Mutation lookups accept exact response keys and legacy case-insensitive field names.
+    ///     Enumeration uses field names unless repeated writes or key collisions require aliases.
     ///     Exposed read-only: mutating the field set from outside the assembly would desync
     ///     the builder's path index and query map. Fields are added through the
     ///     <see cref="QueryBuilder"/> API; internal code mutates via <see cref="FieldsInternal"/>.
     /// </summary>
-    [JsonIgnore]
+    [JsonPropertyName("fields")]
     public IReadOnlyDictionary<string, FieldDefinition> Fields
-        => FieldsInternal;
-
-    [JsonInclude, JsonPropertyName("fields"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    internal IReadOnlyDictionary<string, FieldDefinition>? SerializedFields
-        => SerializedCollection.NonEmpty(_fields);
+        => _publicFields ??= new RootFields(this);
 
     /// <summary>
     ///     Mutable view of <see cref="Fields"/> for internal builder and merge code.
     /// </summary>
     internal Dictionary<string, FieldDefinition> FieldsInternal
         => _fields ??= new(OperationType == OperationType.Mutation ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+
+    // Most queries need only the historical case-insensitive name dictionary. When two
+    // response keys differ only in case, retain both and rebuild the derived merge index.
+    internal Dictionary<string, FieldDefinition> FieldsForAlias(string alias)
+    {
+        var fields = FieldsInternal;
+        if (OperationType != OperationType.Mutation &&
+            fields.TryGetValue(alias, out var match) && match._effectiveName != alias &&
+            match._effectiveName.Equals(alias, StringComparison.OrdinalIgnoreCase))
+        {
+            _fields = new(fields, new QueryKeyComparer(fields.Comparer, alias));
+            _mergeIndex = null;
+        }
+        return _fields!;
+    }
+
+    internal Dictionary<string, FieldDefinition> FieldsForPath(string path)
+    {
+        if (_fields is not { Count: > 0 } || OperationType == OperationType.Mutation) return FieldsInternal;
+        var colon = path.IndexOf(':');
+        if (colon < 0 || path.AsSpan(0, colon).Contains('.')) return FieldsInternal;
+        FieldFactory.ExtractNextSegment(path, out var root, out _);
+        return FieldsForAlias(root.Alias.ToString());
+    }
 
     /// <summary>
     ///     The collection of variables related to fields or arguments.
@@ -92,12 +114,8 @@ public sealed record QueryDefinition(string Name, string Description = "")
     /// supported. Metadata is attached through <see cref="QueryBuilder.WithMetadata"/>;
     /// internal code mutates via <see cref="MetadataInternal"/>.
     /// </summary>
-    [JsonIgnore]
+    [JsonPropertyName("metadata")]
     public IReadOnlyDictionary<string, object?> Metadata => _metadata ??= [];
-
-    [JsonInclude, JsonPropertyName("metadata"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    internal IReadOnlyDictionary<string, object?>? SerializedMetadata
-        => SerializedCollection.NonEmpty(_metadata);
 
     /// <summary>
     ///     Mutable view of <see cref="Metadata"/> for internal builder and preservation code.
@@ -115,13 +133,9 @@ public sealed record QueryDefinition(string Name, string Description = "")
     ///     spread points at a declared fragment — undeclared spreads render as <c>...Name</c>
     ///     and the server rejects them with a clear error. This keeps NGql schemaless.
     /// </remarks>
-    [JsonIgnore]
+    [JsonPropertyName("namedFragments")]
     public IReadOnlyDictionary<string, NamedFragmentDefinition> NamedFragments
         => (IReadOnlyDictionary<string, NamedFragmentDefinition>?)_namedFragments ?? EmptyNamedFragments;
-
-    [JsonInclude, JsonPropertyName("namedFragments"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    internal IReadOnlyDictionary<string, NamedFragmentDefinition>? SerializedNamedFragments
-        => SerializedCollection.NonEmpty(_namedFragments);
 
     private static readonly IReadOnlyDictionary<string, NamedFragmentDefinition> EmptyNamedFragments
         = new Dictionary<string, NamedFragmentDefinition>();

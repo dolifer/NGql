@@ -19,18 +19,31 @@ internal static class QueryMerger
         QueryBuilder? queryBuilder,
         in QueryDefinition incomingQuery)
     {
+        // Validate all response keys before importing even the first variable, fragment or root.
+        if (targetDefinition._fields is { Count: > 0 } roots && incomingQuery._fields is { } incoming &&
+            GetEffectiveMergingStrategy(targetDefinition.MergingStrategy, incomingQuery.MergingStrategy) == MergingStrategy.MergeByDefault)
+        {
+            foreach (var field in incoming.Values)
+            {
+                if (targetDefinition.OperationType == OperationType.Mutation || field._alias is not null)
+                    FieldFactory.EnsureAliasIsFree(roots, field.Name, field._effectiveName, targetDefinition.OperationType);
+            }
+        }
+
         // Named fragments are operation-scoped, not field-scoped: merge them even when the incoming
         // query declares nothing but fragments (an unusual but valid shape — the renderer emits
         // declared-but-unused fragment definitions).
+        // An incoming field or fragment can replace an argument or conditional directive.
+        targetDefinition._variables?.MarkReplaced();
         MergeNamedFragments(targetDefinition, incomingQuery);
         MergeVariables(targetDefinition, incomingQuery);
 
         if (incomingQuery._fields == null || incomingQuery._fields.Count == 0) return;
 
-        var beforeCount = targetDefinition.Fields.Count;
+        var beforeCount = targetDefinition.FieldsInternal.Count;
         ApplyFieldMerge(targetDefinition, incomingQuery, targetDefinition.MergingStrategy, queryMap);
 
-        if (targetDefinition.Fields.Count != beforeCount)
+        if (targetDefinition.FieldsInternal.Count != beforeCount)
         {
             queryMap.UpdateRootMapping(targetDefinition);
         }
@@ -112,6 +125,8 @@ internal static class QueryMerger
 
         foreach (var (originalFieldKey, incomingField) in incomingQuery.FieldsInternal)
         {
+            if (incomingField._alias is { } alias)
+                fields = targetDefinition.FieldsForAlias(alias);
             switch (strategy)
             {
                 case MergingStrategy.MergeByDefault:
@@ -143,12 +158,7 @@ internal static class QueryMerger
         // Keep the first query alias addressable by the field name. Route subsequent
         // aliases by their response keys so the path fallback cannot merge them together.
         var fields = target.FieldsInternal;
-        if (fields.TryGetValue(alias, out var byAlias) && byAlias._alias == alias && byAlias.Name == incoming.Name)
-            return alias;
-        if (!FieldFactory.UseAliasAsRootKey(fields, target.OperationType, incoming.Name, alias)) return null;
-        if (byAlias is not null)
-            throw new InvalidOperationException($"Response key '{alias}' already belongs to '{byAlias.Name}'.");
-        return alias;
+        return FieldFactory.UseAliasAsRootKey(fields, target.OperationType, incoming.Name, alias) ? alias : null;
     }
 
     private static void ApplyMergeByFieldPath(
@@ -263,11 +273,12 @@ internal static class QueryMerger
             existingFields, incomingField.Name, incomingFingerprint);
         if (candidateKeys is null) return null;
 
-        // Several aliases of one field can be compatible; the same response key wins. A direct
-        // lookup keeps the scan below stopping at its first match.
+        // Prefer the same response key only when the index offers a choice. Probing a root
+        // from a different fingerprint bucket would needlessly enumerate its arguments.
         var responseKey = incomingField._effectiveName;
-        if (existingFields.TryGetValue(responseKey, out var sameKey) && !sameKey.IsNeverMerge &&
-            sameKey.Name == incomingField.Name && sameKey._effectiveName == responseKey &&
+        if (candidateKeys.Count > 1 && existingFields.TryGetValue(responseKey, out var sameKey) &&
+            !sameKey.IsNeverMerge && sameKey.Name == incomingField.Name && sameKey._effectiveName == responseKey &&
+            FieldDefinitionExtensions.ComputeDeepFingerprint(sameKey) == incomingFingerprint &&
             FieldDefinitionExtensions.CanMergeFields(sameKey, incomingField))
         {
             return (responseKey, sameKey);

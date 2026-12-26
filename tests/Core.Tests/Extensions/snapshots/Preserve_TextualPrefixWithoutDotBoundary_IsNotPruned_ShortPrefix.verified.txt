@@ -2,7 +2,7 @@
     TestQuery:use{
         Id:id
     }
-    TestQuery:user{
+    TestQuery2:user{
         name{
             Id:id2
         }

@@ -71,7 +71,8 @@ public class MutationCompositionTests
         var result = QueryBuilder.CreateMutationBuilder("Workflow")
             .Include(QueryBuilder.CreateDefaultBuilder("Part").AddField("a:archive.post.id"));
 
-        result.Definition.Fields.Keys.Should().Equal("a");
+        result.Definition.Fields.Keys.Should().Equal("archive");
+        result.Definition.Fields["a"].Alias.Should().Be("a");
         result.GetPathTo("Part").Should().Equal("a");
         result.GetPathTo("Part", "id").Should().Equal("a", "post");
     }
@@ -101,7 +102,8 @@ public class MutationCompositionTests
 
         var result = PreservationBuilder.Create(source).PreserveAtPathInRoot("id", "post", "First").Build();
 
-        result.Definition.Fields.Keys.Should().Equal("First");
+        result.Definition.Fields.Keys.Should().Equal("archive");
+        result.Definition.Fields["First"].Alias.Should().Be("First");
         result.ToString().Should().Contain("id").And.NotContain("secret");
     }
 

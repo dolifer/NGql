@@ -12,6 +12,9 @@ namespace NGql.Core.Builders;
 /// </summary>
 public sealed partial class FieldBuilder
 {
+    // Public factories wrap a caller's record. Alias and type edits on those builders
+    // historically returned a copy, while query callbacks must edit their live selection.
+    private bool _standalone;
     private FieldDefinition? _field;
     private FieldDefinition Current
     {
@@ -428,8 +431,10 @@ public sealed partial class FieldBuilder
     {
         ValidateFieldNameSegments(fieldName.AsSpan());
         var fieldType = type ?? Constants.DefaultFieldType;
-        if (arguments is { Count: > 0 } && _variableSink is not null)
+        if (action is null && arguments is { Count: > 0 } && _variableSink is not null)
         {
+            if (_variableSink is OperationVariables tracked && (_pendingChild is not null || _field?._children is not null))
+                tracked.MarkReplaced();
             Helpers.ExtractVariablesFromValue(arguments, _variableSink);
         }
 
@@ -461,6 +466,8 @@ public sealed partial class FieldBuilder
             variables?.BeginCallback();
             try
             {
+                if (arguments is { Count: > 0 } && _variableSink is not null)
+                    Helpers.ExtractVariablesFromValue(arguments, _variableSink);
                 action(pending!);
                 pending!.AttachChild();
                 if (_configuring)
@@ -470,6 +477,11 @@ public sealed partial class FieldBuilder
                 }
                 else
                     pending.Bind(_owner);
+            }
+            catch
+            {
+                variables?.MarkReplaced();
+                throw;
             }
             finally
             {
@@ -499,7 +511,11 @@ public sealed partial class FieldBuilder
     /// <returns>A new FieldBuilder instance.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static FieldBuilder Create(Dictionary<string, FieldDefinition> fieldDefinitions, string fieldName, string type = Constants.DefaultFieldType, IDictionary<string, object?>? arguments = null, Dictionary<string, object?>? metadata = null)
-        => Create(fieldDefinitions, fieldName, type, arguments, metadata, variableSink: null);
+    {
+        var builder = Create(fieldDefinitions, fieldName, type, arguments, metadata, variableSink: null);
+        builder._standalone = true;
+        return builder;
+    }
 
     /// <summary>
     /// Internal counterpart of <see cref="Create(Dictionary{string, FieldDefinition}, string, string, IDictionary{string, object?}?, Dictionary{string, object?}?)"/>
@@ -532,7 +548,7 @@ public sealed partial class FieldBuilder
     /// </summary>
     /// <param name="fieldDefinition">The field definition to create the builder from.</param>
     /// <returns>A new FieldBuilder instance.</returns>
-    public static FieldBuilder Create(FieldDefinition fieldDefinition) => new(fieldDefinition);
+    public static FieldBuilder Create(FieldDefinition fieldDefinition) => new(fieldDefinition) { _standalone = true };
 
     // A dotted or complex path resolves to a nested field. Its builder can be captured and mutated
     // after a merge index has fingerprinted the root, so it needs the same ancestor chain a nested
@@ -685,6 +701,7 @@ public sealed partial class FieldBuilder
         FieldFactory.GetOrAddField(parent, fieldDefinition.Name, fieldDefinition._type!, fieldDefinition._arguments, parent.Path, fieldDefinition._metadata);
         if (fieldDefinition._arguments is { Count: > 0 } && variableSink is not null)
         {
+            if (variableSink is OperationVariables tracked) tracked.MarkReplaced();
             Helpers.ExtractVariablesFromValue(fieldDefinition._arguments, variableSink);
         }
     }
@@ -710,15 +727,20 @@ public sealed partial class FieldBuilder
     /// <summary>
     /// Sets an alias for the current field.
     /// </summary>
-    /// <param name="alias">The alias to set for the field.</param>
+    /// <param name="alias">The alias to set. A blank alias clears the alias on a query selection.</param>
     /// <returns>The current FieldBuilder instance for method chaining.</returns>
     public FieldBuilder WithAlias(string alias)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(alias);
+        if (_standalone)
+        {
+            Current = Current with { Alias = alias };
+            return this;
+        }
+
         if (_owner is not null && _parent is null)
             Current = _owner.RenameRoot(Current, alias);
         else
-            Current._alias = alias;
+            Current._alias = string.IsNullOrWhiteSpace(alias) ? null : alias;
         Current.ClearMergeMemo();
         ClearAncestorMergeMemos();
         _owner?.InvalidateLookupCaches();
@@ -733,6 +755,7 @@ public sealed partial class FieldBuilder
     /// <returns>The current FieldBuilder instance for method chaining.</returns>
     public FieldBuilder WithType(string type)
     {
+        if (_standalone) Current = Current with { };
         Current.ChangeType(type);
 
         return this;
@@ -877,6 +900,11 @@ public sealed partial class FieldBuilder
             fragments = final._fragments;
             spreadFragments = final._spreadFragments;
             directives = final._directives;
+        }
+        catch
+        {
+            variables?.MarkReplaced();
+            throw;
         }
         finally
         {
@@ -1052,7 +1080,7 @@ public sealed partial class FieldBuilder
         {
             ["if"] = new Variable(name, "Boolean!"),
         };
-        return AttachDirective(new FieldDirective(directiveName, arguments), promote: false);
+        return AttachDirective(new FieldDirective(directiveName, arguments) { IsUntypedCondition = true }, promote: false);
     }
 
     // Shared helper for the Variable-typed IncludeIf/SkipIf overloads — validates that the

@@ -49,12 +49,19 @@ public sealed partial class FieldBuilder
         variables.BeginCallback();
         try
         {
+            if (arguments is { Count: > 0 }) Helpers.ExtractVariablesFromValue(arguments, variables);
             action(builder);
             if (builder._parent is null)
                 builder.AttachRoot(owner);
             else
                 builder.AttachChild();
             builder.Bind(owner);
+        }
+        catch
+        {
+            // Pending selections were never attached. Reconcile their promotions on the next read.
+            variables.MarkReplaced();
+            throw;
         }
         finally
         {
@@ -76,7 +83,7 @@ public sealed partial class FieldBuilder
             if (!prefix.IsEmpty)
             {
                 parent = parent is null
-                    ? Create(owner!.Definition.FieldsInternal, prefix.ToString(), Constants.ObjectFieldType, null, null,
+                    ? Create(owner!.Definition.FieldsForPath(path), prefix.ToString(), Constants.ObjectFieldType, null, null,
                         variables, owner.Definition.OperationType)
                     : parent.ResolvePrefix(prefix);
                 if (parent.Current.ShouldConvertToObjectType())
@@ -113,7 +120,7 @@ public sealed partial class FieldBuilder
     private void AttachRoot(QueryBuilder owner)
     {
         var definition = owner.Definition;
-        var fields = definition.FieldsInternal;
+        var fields = _field?._alias is { } alias ? definition.FieldsForAlias(alias) : definition.FieldsInternal;
         if (_field is null)
         {
             if (!fields.TryGetValue(_rootName!, out var root))
@@ -134,7 +141,7 @@ public sealed partial class FieldBuilder
         }
         var field = _field;
         var mutation = definition.OperationType == OperationType.Mutation;
-        if (field._alias is not null) FieldFactory.EnsureAliasIsFree(fields, field.Name, field._alias);
+        if (field._alias is not null) FieldFactory.EnsureAliasIsFree(fields, field.Name, field._alias, definition.OperationType);
         var key = field._alias is not null && FieldFactory.UseAliasAsRootKey(fields, definition.OperationType, field.Name, field._alias)
             ? field._alias : field.Name;
         if (key != field.Path) UpdatePath(field, key);

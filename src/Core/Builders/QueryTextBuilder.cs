@@ -333,15 +333,17 @@ internal sealed class QueryTextBuilder
         if (queryDefinition.ActiveVariables is { Count: > 0 } variables)
         {
             _stringBuilder.Append('(');
-            bool first = true;
+            string? previousName = null;
             foreach (var variable in variables)
             {
-                if (!first)
+                if (previousName == variable.Name)
                 {
-                    _stringBuilder.Append(", ");
+                    // Provisional selections may still replace an earlier declaration.
+                    if (variables.HasOpenCallback) continue;
+                    throw new InvalidOperationException($"Variable '{variable.Name}' has conflicting declared types.");
                 }
-
-                first = false;
+                if (previousName is not null) _stringBuilder.Append(", ");
+                previousName = variable.Name;
                 variable.Print(_stringBuilder, variable.Name, true);
             }
 

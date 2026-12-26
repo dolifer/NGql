@@ -271,6 +271,9 @@ query TypedFields{
 Use `alias:name` syntax inside any segment of a dotted path to alias the corresponding
 node. Subsequent additions that share the same path **merge into the same node**, so
 adding more subfields under an aliased root accumulates them under that single alias.
+Root aliases are case-sensitive. For example, `b:user` and `B:user` identify separate
+selections. Assigning the same explicit alias to different root fields throws
+`InvalidOperationException`.
 
 <table>
 <tr><th>C#</th><th>GraphQL</th></tr>
@@ -424,7 +427,7 @@ query UserProfile{
 
 | Strategy | Behavior | Use Case |
 |----------|----------|----------|
-| `MergeByDefault` | Default — append fragments without alias collision detection | Compose disjoint fragments |
+| `MergeByDefault` | Merge fragments and reject conflicting explicit root aliases | Compose disjoint fragments |
 | `MergeByFieldPath` | Merge compatible same-path fields; auto-alias on argument conflict | Optimize overlapping queries |
 | `NeverMerge` | Each fragment becomes its own auto-aliased copy | Force separation |
 
@@ -709,7 +712,9 @@ supported. This path uses reflection on `T` once per call.
 
 Add top-level mutation fields in the order the server should execute them. For example, adding `publishPost` before `archivePost` keeps that order in the rendered mutation. Preserving a subset keeps the operation type and the relative order of those mutation fields.
 
-To call the same mutation twice, give each call a distinct alias using `alias:name` or `WithAlias()`. Use the alias to look up a call in `mutation.Definition.Fields` or select it with `Preserve`. These response keys are case-sensitive.
+To call the same mutation twice, give each call a distinct alias using `alias:name` or `WithAlias()`. Use the exact alias to look up a call in `mutation.Definition.Fields` or select it with `Preserve`. For a single aliased call such as `first:archivePost`, lookup by the original field name (`Fields["archivePost"]`) still works. Enumeration and JSON retain the original field name when it identifies a single call unambiguously.
+
+An alias identifies a single response. Reusing it for a different mutation in the same selection or a default `Include()` throws `InvalidOperationException`. Choose separate aliases for those writes.
 
 ```csharp
 var archive = QueryBuilder.CreateMutationBuilder("ArchivePosts")
@@ -884,7 +889,7 @@ QueryBuilder.CreateDefaultBuilder("Q", MergingStrategy.MergeByFieldPath);
 // Force every fragment into its own aliased field
 QueryBuilder.CreateDefaultBuilder("Q", MergingStrategy.NeverMerge);
 
-// Default — append fragments without alias-conflict detection
+// Default — merge fragments and reject conflicting explicit root aliases
 QueryBuilder.CreateDefaultBuilder("Q");
 // or explicitly:
 QueryBuilder.CreateDefaultBuilder("Q", MergingStrategy.MergeByDefault);

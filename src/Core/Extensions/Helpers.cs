@@ -458,6 +458,7 @@ internal static class Helpers
         var type1 = value1.GetType();
         if (type1 != value2.GetType()) return false;
 
+        if (value1 is Variable variable) return variable.HasSameDeclaration((Variable)value2);
         if (type1.IsValueType || value1 is string) return value1.Equals(value2);
 
         return AreReferenceTypedValuesEqual(value1, value2);

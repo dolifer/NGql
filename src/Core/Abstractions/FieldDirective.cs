@@ -41,6 +41,8 @@ public sealed record FieldDirective
         Arguments = NormalizeArguments(arguments);
     }
 
+    internal bool IsUntypedCondition { get; init; }
+
     // Route directive arguments through the same normalization field arguments use
     // (Helpers.SortArgumentValue over the dictionary): keys colliding under OrdinalIgnoreCase
     // fail fast instead of silently last-winning, nested values are normalized identically, and
@@ -83,7 +85,7 @@ public sealed record FieldDirective
     /// </summary>
     internal bool IsStructurallyEqualTo(FieldDirective other)
     {
-        if (!string.Equals(Name, other.Name, StringComparison.Ordinal))
+        if (IsUntypedCondition != other.IsUntypedCondition || !string.Equals(Name, other.Name, StringComparison.Ordinal))
         {
             return false;
         }
@@ -101,11 +103,15 @@ public sealed record FieldDirective
 
         foreach (var (key, value) in a)
         {
-            if (!b.TryGetValue(key, out var otherValue) || !Equals(value, otherValue))
+            if (!b.TryGetValue(key, out var otherValue) || !SameArgument(value, otherValue))
             {
                 return false;
             }
         }
         return true;
     }
+
+    // Variable.Equals ignores case for compatibility. GraphQL variable names and types are exact.
+    private static bool SameArgument(object? left, object? right) =>
+        left is Variable a ? right is Variable b && a.HasSameDeclaration(b) : Equals(left, right);
 }

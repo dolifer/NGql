@@ -75,7 +75,7 @@ public class PreservationPruningTests
         var query = QueryBuilder
             .CreateDefaultBuilder("TestQuery")
             .AddField($"TestQuery:{existingPath}.Id:id")
-            .AddField($"TestQuery:{newPath}.Id:id2");
+            .AddField($"TestQuery2:{newPath}.Id:id2");
 
         // Act - existingPath shares a textual prefix with newPath but is not a dot-delimited ancestor
         var result = PreservationBuilder.Create(query)

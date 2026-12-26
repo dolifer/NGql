@@ -380,7 +380,12 @@ public sealed class QueryBuilder
         if (fieldSpan.IsSimpleField())
         {
             // Bypass FieldBuilder.Create for maximum performance
-            if (!Definition.Fields.ContainsKey(field))
+            if (Definition.FieldsInternal.TryGetValue(field, out var existing))
+            {
+                if (Definition.OperationType == OperationType.Mutation && existing.Name != field)
+                    throw FieldFactory.ResponseKeyConflict(field, existing.Name);
+            }
+            else
             {
                 Definition.FieldsInternal[field] = new FieldDefinition(field, Constants.DefaultFieldType)
                 {
@@ -392,7 +397,7 @@ public sealed class QueryBuilder
         {
             // No builder escapes this overload, so avoid allocating its mutation tracker.
             // FieldFactory preserves the same dotted/typed/aliased path processing.
-            FieldFactory.GetOrAddField(Definition.FieldsInternal, fieldSpan, Constants.DefaultFieldTypeSpan, null,
+            FieldFactory.GetOrAddField(Definition.FieldsForPath(field), fieldSpan, Constants.DefaultFieldTypeSpan, null,
                 operationType: Definition.OperationType);
         }
         
@@ -420,12 +425,6 @@ public sealed class QueryBuilder
         }
 
         ArgumentNullException.ThrowIfNull(fieldBuilder);
-
-        // FAST PATH: Only extract variables if arguments has content
-        if (arguments?.Count > 0)
-        {
-            Helpers.ExtractVariablesFromValue(arguments, Definition.VariableSink);
-        }
 
         FieldBuilder.Configure(this, field, fieldType, arguments, metadata, fieldBuilder);
         InvalidateLookupCaches();
@@ -469,25 +468,25 @@ public sealed class QueryBuilder
             throw new ArgumentException("Field cannot be null or empty", nameof(field));
 
         var hasSubFields = subFields is { Length: > 0 };
-
-        if (arguments is { Count: > 0 })
-            Helpers.ExtractVariablesFromValue(arguments, Definition.VariableSink);
-
-        if (!hasSubFields)
-        {
-            // No builder escapes here, so skip its tracker and ancestor chain (see AddFieldFastPath).
-            FieldFactory.GetOrAddField(Definition.FieldsInternal, field, Constants.DefaultFieldType,
-                arguments is { Count: > 0 } ? arguments : null, null, metadata, Definition.OperationType);
-            QueryMapInstance.UpdateRootMapping(_definition);
-            // Phase 3: Invalidate caches after field addition
-            InvalidateLookupCaches();
-            return this;
-        }
-
-        var parent = FieldFactory.GetOrAddField(Definition.FieldsInternal, field, Constants.ObjectFieldType,
+        var roots = Definition.FieldsForPath(field);
+        var rootCount = roots.Count;
+        var parent = FieldFactory.GetOrAddField(roots, field,
+            hasSubFields ? Constants.ObjectFieldType : Constants.DefaultFieldType,
             arguments is { Count: > 0 } ? arguments : null, null, metadata, Definition.OperationType);
-        foreach (var subField in subFields!)
-            FieldBuilder.AddSubField(parent, subField, Definition.VariableSink);
+
+        // Promote only after a successful insertion. An alias collision must leave the
+        // existing operation's declarations untouched.
+        if (arguments is { Count: > 0 })
+        {
+            var variables = Definition.VariableSink;
+            if (roots.Count == rootCount) variables.MarkReplaced();
+            Helpers.ExtractVariablesFromValue(arguments, variables);
+        }
+        if (hasSubFields)
+        {
+            foreach (var subField in subFields!)
+                FieldBuilder.AddSubField(parent, subField, Definition.VariableSink);
+        }
 
         QueryMapInstance.UpdateRootMapping(_definition);
         // Phase 3: Invalidate caches after field addition
@@ -535,31 +534,33 @@ public sealed class QueryBuilder
 
     // A retained root builder may be renamed after later writes have been appended. Keep its
     // original position in the same dictionary and discard indexes keyed by the old name.
-    internal FieldDefinition RenameRoot(FieldDefinition field, string alias)
+    internal FieldDefinition RenameRoot(FieldDefinition field, string? alias)
     {
+        if (string.IsNullOrWhiteSpace(alias)) alias = null;
         var oldKey = field._effectiveName;
-        if (oldKey == alias) return field;
-        var fields = _definition.FieldsInternal;
+        if (field._alias == alias) return field;
+        var newKey = alias ?? field.Name;
+        var fields = _definition.FieldsForAlias(newKey);
         // Only the first query alias stays under the field name. Its response key is
         // therefore not necessarily in the dictionary's Keys when checking collisions.
         var keepNameKey = _definition.OperationType != OperationType.Mutation &&
             fields.TryGetValue(field.Name, out var primary) && primary._effectiveName == oldKey;
         field = fields[keepNameKey ? field.Name : oldKey];
-        if (fields.Values.Any(other => other._effectiveName == alias) ||
-            (!keepNameKey && fields.TryGetValue(alias, out var occupied) && !ReferenceEquals(occupied, field)))
-            throw new InvalidOperationException($"Response key '{alias}' is already in use.");
+        if (fields.Values.Any(other => !ReferenceEquals(other, field) && other._effectiveName == newKey) ||
+            (!keepNameKey && fields.TryGetValue(newKey, out var occupied) && !ReferenceEquals(occupied, field)))
+            throw new InvalidOperationException($"Response key '{newKey}' is already in use.");
 
         if (!keepNameKey)
         {
             var ordered = fields.ToArray();
             fields.Clear();
             foreach (var (key, value) in ordered)
-                fields.Add(ReferenceEquals(value, field) ? alias : key, value);
+                fields.Add(ReferenceEquals(value, field) ? newKey : key, value);
             _definition._mergeIndex = null;
-            FieldBuilder.UpdatePath(field, alias);
+            FieldBuilder.UpdatePath(field, newKey);
         }
         field._alias = alias;
-        QueryMapInstance.RenameRoot(oldKey, alias);
+        QueryMapInstance.RenameRoot(oldKey, newKey);
         return field;
     }
 
@@ -595,7 +596,7 @@ public sealed class QueryBuilder
     /// Gets the count of fields in the QueryDefinition.
     /// This represents the correct value with or without merge.
     /// </summary>
-    internal int DefinitionsCount => Definition.Fields.Count;
+    internal int DefinitionsCount => Definition.FieldsInternal.Count;
 
     /// <inheritdoc cref="QueryBlock.ToString()"/>
     public override string ToString()

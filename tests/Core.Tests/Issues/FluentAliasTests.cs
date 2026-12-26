@@ -273,7 +273,8 @@ public class FluentAliasTests
         retained!.WithAlias("archived").AddField("status");
 
         mutation.GetPathTo("M", "id").Should().Equal("archived", "author");
-        mutation.Definition.Fields.Keys.Should().Equal("archived", "publishPost");
+        mutation.Definition.Fields.Keys.Should().Equal("archivePost", "publishPost");
+        mutation.Definition.Fields["archived"].Alias.Should().Be("archived");
         mutation.ToString().Should().Match("*archived:archivePost*author*id*status*publishPost*");
     }
 
