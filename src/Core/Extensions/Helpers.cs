@@ -24,7 +24,8 @@ internal static class Helpers
 
         if (value is Variable variable)
         {
-            variables.Add(variable);
+            if (variables is OperationVariables operation) operation.Promote(variable, value);
+            else variables.Add(variable);
             return;
         }
 
@@ -325,7 +326,7 @@ internal static class Helpers
     /// <param name="args1">First argument dictionary</param>
     /// <param name="args2">Second argument dictionary</param>
     /// <returns>True if arguments are equal, false otherwise</returns>
-    internal static bool AreArgumentsEqual(SortedDictionary<string, object?>? args1, SortedDictionary<string, object?>? args2)
+    internal static bool AreArgumentsEqual(IDictionary<string, object?>? args1, IDictionary<string, object?>? args2)
     {
         var status = CompareArgumentShapes(args1, args2);
         return status switch
@@ -338,7 +339,7 @@ internal static class Helpers
 
     private enum ArgumentShape { Equal, Mismatch, NeedsEntryComparison }
 
-    private static ArgumentShape CompareArgumentShapes(SortedDictionary<string, object?>? a, SortedDictionary<string, object?>? b)
+    private static ArgumentShape CompareArgumentShapes(IDictionary<string, object?>? a, IDictionary<string, object?>? b)
     {
         if (ReferenceEquals(a, b)) return ArgumentShape.Equal;
         if (a is null || b is null) return ArgumentShape.Mismatch;
@@ -347,7 +348,7 @@ internal static class Helpers
         return ArgumentShape.NeedsEntryComparison;
     }
 
-    private static bool ArgumentEntriesMatch(SortedDictionary<string, object?> a, SortedDictionary<string, object?> b)
+    private static bool ArgumentEntriesMatch(IDictionary<string, object?> a, IDictionary<string, object?> b)
     {
         foreach (var (key, value1) in a)
         {
@@ -390,23 +391,30 @@ internal static class Helpers
     /// silent correctness bug (a genuine merge candidate skipped), so this method is designed to
     /// only ever be "too coarse", never "too fine".
     ///
-    /// <see cref="SortedDictionary{TKey,TValue}"/> already enumerates keys in a fixed, deterministic
-    /// order (its own comparer), so entries are hashed in that existing order — no extra sort.
+    /// Field and directive arguments already enumerate in their sorted order.
     /// </summary>
-    internal static ulong ComputeArgumentFingerprint(SortedDictionary<string, object?>? arguments)
+    internal static ulong ComputeArgumentFingerprint(IReadOnlyDictionary<string, object?>? arguments)
     {
         if (arguments is null || arguments.Count == 0) return FnvOffsetBasis;
 
         var hash = FnvOffsetBasis;
-        foreach (var (key, value) in arguments)
+        if (arguments is SortedList<string, object?> list)
         {
-            // Keys compare OrdinalIgnoreCase inside the argument dictionary itself (its own
-            // comparer) — mirror that here via the case-insensitive hash overload so two keys
-            // differing only by case still contribute the same hash contribution.
-            hash = CombineHash(hash, (ulong)key.GetHashCode(StringComparison.OrdinalIgnoreCase));
-            hash = CombineHash(hash, ComputeValueFingerprint(value));
+            for (var i = 0; i < list.Count; i++)
+                hash = CombineArgument(hash, list.GetKeyAtIndex(i), list.GetValueAtIndex(i));
+        }
+        else
+        {
+            foreach (var (key, value) in arguments) hash = CombineArgument(hash, key, value);
         }
         return hash;
+    }
+
+    private static ulong CombineArgument(ulong hash, string key, object? value)
+    {
+        // Mirror the argument map's case-insensitive key comparison.
+        hash = CombineHash(hash, (ulong)key.GetHashCode(StringComparison.OrdinalIgnoreCase));
+        return CombineHash(hash, ComputeValueFingerprint(value));
     }
 
     /// <summary>
@@ -457,6 +465,7 @@ internal static class Helpers
         var type1 = value1.GetType();
         if (type1 != value2.GetType()) return false;
 
+        if (value1 is Variable variable) return variable.HasSameDeclaration((Variable)value2);
         if (type1.IsValueType || value1 is string) return value1.Equals(value2);
 
         return AreReferenceTypedValuesEqual(value1, value2);
@@ -596,14 +605,15 @@ internal static class Helpers
         }
 
         // Create a new sorted dictionary to ensure consistent argument ordering
-        var sortedArguments = new SortedDictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        var sortedArguments = new SortedList<string, object?>(arguments.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var kvp in arguments)
         {
             sortedArguments[kvp.Key] = SortArgumentValue(kvp.Value);
         }
 
-        return new FieldDefinition(name, type, alias, sortedArguments)
+        return new FieldDefinition(name, type, alias, null)
         {
+            _arguments = sortedArguments,
             Path = path,
             _metadata = metadata
         };

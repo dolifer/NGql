@@ -2,28 +2,28 @@ query Root{
     bo(r:"R"){
         entity(e:"E"){
             node{
-                playerId
+                userId
             }
         }
     }
     bo_1:bo(r:"DIFFERENT"){
         entity(e:"E"){
             node{
-                playerId
+                userId
             }
         }
     }
     bo_2:bo(r:"R"){
         entity(e:"DIFFERENT"){
             node{
-                playerId
+                userId
             }
         }
     }
     bo_3:bo(r:"R"){
         entity(e:"E"){
             node{
-                playerId(filter:"x")
+                userId(filter:"x")
             }
         }
     }

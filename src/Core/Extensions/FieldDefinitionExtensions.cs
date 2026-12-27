@@ -239,7 +239,7 @@ internal static class FieldDefinitionExtensions
             return constantResult;
         }
 
-        var ownArgsFp = CombineDeepHash(Helpers.ComputeArgumentFingerprint(field._arguments), ConditionalDirectiveFingerprint(field));
+        var ownArgsFp = CombineDeepHash(Helpers.ComputeArgumentFingerprint(field.Arguments), ConditionalDirectiveFingerprint(field));
         var childrenFp = DeepChildrenFingerprint(field._children);
         var result = CombineDeepHash(ownArgsFp, childrenFp);
 
@@ -280,21 +280,14 @@ internal static class FieldDefinitionExtensions
         // collide into the same contribution — mirroring how ComputeArgumentFingerprint folds the
         // KEY hash in alongside the value hash rather than hashing values alone.
         var includeFp = include is { } inc
-            ? CombineDeepHash((ulong)"include".GetHashCode(StringComparison.Ordinal), ArgumentsFingerprint(inc.Arguments))
+            ? CombineDeepHash((ulong)"include".GetHashCode(StringComparison.Ordinal), Helpers.ComputeArgumentFingerprint(inc.Arguments))
             : 0UL;
         var skipFp = skip is { } sk
-            ? CombineDeepHash((ulong)"skip".GetHashCode(StringComparison.Ordinal), ArgumentsFingerprint(sk.Arguments))
+            ? CombineDeepHash((ulong)"skip".GetHashCode(StringComparison.Ordinal), Helpers.ComputeArgumentFingerprint(sk.Arguments))
             : 0UL;
 
         return CombineDeepHash(includeFp, skipFp);
     }
-
-    // FieldDirective's constructor always routes arguments through Helpers.SortArgumentValue into a
-    // case-insensitive SortedDictionary (see FieldDirective.NormalizeArguments) or leaves Arguments
-    // null for an empty/absent dictionary — there is no public construction path that produces any
-    // other concrete type, so the cast below is unconditionally safe.
-    private static ulong ArgumentsFingerprint(IReadOnlyDictionary<string, object?>? arguments)
-        => Helpers.ComputeArgumentFingerprint((SortedDictionary<string, object?>?)arguments);
 
     private static ulong DeepChildrenFingerprint(FieldChildren? children)
     {
@@ -362,7 +355,7 @@ internal static class FieldDefinitionExtensions
             source.Name,
             source._type!,
             source._alias,
-            source._arguments is null ? null : new SortedDictionary<string, object?>(source._arguments, StringComparer.OrdinalIgnoreCase))
+            source._arguments)
         {
             Path = source.Path,
             IsNeverMerge = source.IsNeverMerge,
@@ -652,7 +645,7 @@ internal static class FieldDefinitionExtensions
         InvalidateMergeMemoAfterChildrenMerge(existing, AnyChildHasArguments(incomingChildren));
     }
 
-    private static void MergeIncomingArgumentsInPlace(FieldDefinition existing, SortedDictionary<string, object?>? incomingArguments)
+    private static void MergeIncomingArgumentsInPlace(FieldDefinition existing, IDictionary<string, object?>? incomingArguments)
     {
         if (incomingArguments is not { Count: > 0 }) return;
         existing.MergeFieldArgumentsInPlace(incomingArguments);
@@ -836,19 +829,19 @@ internal static class FieldDefinitionExtensions
         };
     }
 
-    private static SortedDictionary<string, object?> AsSortedCaseInsensitive(IDictionary<string, object?> source)
+    private static IDictionary<string, object?> AsSortedCaseInsensitive(IDictionary<string, object?> source)
         => source is SortedDictionary<string, object?> sd
             ? sd
-            : new SortedDictionary<string, object?>(source, StringComparer.OrdinalIgnoreCase);
+            : new SortedList<string, object?>(source, StringComparer.OrdinalIgnoreCase);
 
-    private static SortedDictionary<string, object?> CopyToSortedCaseInsensitive(IDictionary<string, object?> source)
+    private static SortedList<string, object?> CopyToSortedCaseInsensitive(IDictionary<string, object?> source)
     {
-        var copy = new SortedDictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        var copy = new SortedList<string, object?>(source.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var (key, value) in source) copy[key] = value;
         return copy;
     }
 
-    private static void ApplyArgumentOverrides(SortedDictionary<string, object?> target, IDictionary<string, object?> overrides)
+    private static void ApplyArgumentOverrides(SortedList<string, object?> target, IDictionary<string, object?> overrides)
     {
         foreach (var (key, newValue) in overrides)
         {
@@ -856,7 +849,7 @@ internal static class FieldDefinitionExtensions
         }
     }
 
-    private static object? MergedArgumentValue(SortedDictionary<string, object?> target, string key, object? newValue)
+    private static object? MergedArgumentValue(SortedList<string, object?> target, string key, object? newValue)
     {
         if (target.TryGetValue(key, out var existingValue)
             && existingValue is IDictionary<string, object?> existingDict

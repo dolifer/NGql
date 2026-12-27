@@ -3,7 +3,7 @@
       <IsPackable>false</IsPackable>
     </PropertyGroup>
     <ItemGroup>
-        <PackageReference Include="Verify.Xunit" Version="31.7.1" />
+        <PackageReference Include="Verify.Xunit" Version="31.12.5" />
     </ItemGroup>
 
     <ItemGroup>

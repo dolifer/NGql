@@ -84,7 +84,7 @@ public class CacheRetentionTests(ITestOutputHelper output)
     private static WeakReference CacheCollectibleType(string cache)
     {
         var assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("Probe" + Guid.NewGuid().ToString("N")), AssemblyBuilderAccess.RunAndCollect);
-        var type = assembly.DefineDynamicModule("Main").DefineType("Probe", TypeAttributes.Public).CreateType()!;
+        var type = assembly.DefineDynamicModule("Main").DefineType("Probe", TypeAttributes.Public).CreateType();
         switch (cache)
         {
             case "object":

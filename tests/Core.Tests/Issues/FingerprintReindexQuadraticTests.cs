@@ -10,7 +10,7 @@ public class FingerprintReindexQuadraticTests
 {
     private static QueryBuilder MixedFilterFragment(string name, int i) =>
         CreateDefaultBuilder(name, MergingStrategy.MergeByFieldPath)
-            .AddField("businessObjects.entity.edges.node.playerId",
+            .AddField("businessObjects.entity.edges.node.userId",
                 new Dictionary<string, object?> { ["filter"] = $"segment{i / 2}" });
 
     [Fact]

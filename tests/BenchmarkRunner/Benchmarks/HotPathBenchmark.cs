@@ -210,7 +210,7 @@ public class HotPathBenchmark
         {
             var traitName = $"Trait{i}";
             _traitBuilders[i] = QueryBuilder.CreateDefaultBuilder(traitName, MergingStrategy.MergeByFieldPath)
-                .AddField($"{traitName}:businessObjects.entity.edges.node.playerId")
+                .AddField($"{traitName}:businessObjects.entity.edges.node.userId")
                 .AddField($"{traitName}:businessObjects.entity.edges.node.field{i}A")
                 .AddField($"{traitName}:businessObjects.entity.edges.node.field{i}B");
         }
@@ -232,7 +232,7 @@ public class HotPathBenchmark
         var preserve = PreservationBuilder.Create(root);
         for (int i = 0; i < _traitBuilders.Length; i++)
         {
-            preserve.PreserveAtPath("playerId", "edges.node");
+            preserve.PreserveAtPath("userId", "edges.node");
             preserve.PreserveAtPath($"field{i}A", "edges.node");
         }
 

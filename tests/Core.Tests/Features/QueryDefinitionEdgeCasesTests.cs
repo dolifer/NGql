@@ -291,7 +291,7 @@ public class QueryDefinitionEdgeCasesTests
     [InlineData("existing-children-incoming-leaf")] // IsExistingExtraCompatible null-incomingChildren arm
     public void QueryBuilder_Include_MergeByFieldPath_ExercisesCanMergeFieldsBranches(string scenario)
     {
-        Dictionary<string, object?> Args(int v) => new() { ["k"] = v };
+        static Dictionary<string, object?> Args(int v) => new() { ["k"] = v };
 
         var (b1, b2) = scenario switch
         {

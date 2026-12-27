@@ -22,6 +22,9 @@ internal static class PreserveExtensions
             return query;
 
         var newQuery = QueryBuilder.CreateDefaultBuilder(query.Definition.Name);
+        newQuery.Definition.OperationType = query.Definition.OperationType;
+        if (query.Definition._fields?.Comparer is QueryKeyComparer comparer)
+            newQuery.Definition._fields = new(comparer);
         
         // Copy merging strategy and metadata
         newQuery.Definition.MergingStrategy = query.Definition.MergingStrategy;
@@ -35,7 +38,19 @@ internal static class PreserveExtensions
 
         foreach (var targetPath in fieldPaths)
         {
-            ExtractMatchingFields(query.Definition.FieldsInternal, newQuery.Definition.FieldsInternal, targetPath.AsSpan());
+            ExtractMatchingFields(query.Definition, newQuery.Definition.FieldsInternal, targetPath.AsSpan());
+        }
+
+        // Mutation roots execute serially in source order, regardless of the order of requested paths.
+        if (newQuery.Definition.OperationType == OperationType.Mutation && newQuery.Definition.FieldsInternal.Count > 1)
+        {
+            var selected = newQuery.Definition.FieldsInternal;
+            var ordered = new Dictionary<string, FieldDefinition>(selected.Count, selected.Comparer);
+            foreach (var key in query.Definition.FieldsInternal.Keys)
+            {
+                if (selected.TryGetValue(key, out var field)) ordered.Add(key, field);
+            }
+            newQuery.Definition._fields = ordered;
         }
 
         // Carry over the named-fragment definitions the preserved tree still references —
@@ -43,7 +58,7 @@ internal static class PreserveExtensions
         CopyReferencedNamedFragments(query.Definition, newQuery.Definition);
 
         // Extract variables from all preserved fields
-        ExtractVariablesFromFields(newQuery.Definition.FieldsInternal, newQuery.Definition.Variables);
+        ExtractVariables(newQuery.Definition, newQuery.Definition.VariableSink, query.Definition.ActiveVariables);
 
         return newQuery;
     }
@@ -76,10 +91,6 @@ internal static class PreserveExtensions
             targetDefinition._namedFragments ??= new Dictionary<string, NamedFragmentDefinition>(StringComparer.Ordinal);
             targetDefinition._namedFragments[name] = clone;
 
-            if (clone._fields is { Count: > 0 })
-            {
-                ExtractVariablesFromFields(clone._fields, targetDefinition.Variables);
-            }
             CollectFragmentBodySpreadNames(clone._fields, clone._fragments, clone._spreadFragments, seen, pending);
         }
     }
@@ -122,15 +133,25 @@ internal static class PreserveExtensions
         }
     }
 
-    private static void ExtractMatchingFields(Dictionary<string, FieldDefinition> sourceFields,
+    private static void ExtractMatchingFields(QueryDefinition source,
         Dictionary<string, FieldDefinition> targetFields, ReadOnlySpan<char> path)
     {
         var isLeafPath = SplitFirstSegment(path, out var currentSegment, out var remainingPath);
 
-        var match = FindFieldByNameOrAlias(sourceFields, currentSegment);
-        if (!match.HasValue) return;
-
-        var (fieldKey, fieldDef) = match.Value;
+        FieldDefinition? fieldDef;
+        string fieldKey;
+        if (source.OperationType == OperationType.Mutation)
+        {
+            fieldDef = QueryMap.FindMutationRoot(source.FieldsInternal, currentSegment);
+            if (fieldDef is null) return;
+            fieldKey = fieldDef._effectiveName;
+        }
+        else
+        {
+            var match = FindFieldByNameOrAlias(source.FieldsInternal, currentSegment);
+            if (!match.HasValue) return;
+            (fieldKey, fieldDef) = match.Value;
+        }
 
         if (isLeafPath)
         {
@@ -152,20 +173,27 @@ internal static class PreserveExtensions
     {
         var isLeafPath = SplitFirstSegment(path, out var currentSegment, out var remainingPath);
 
-        if (!TryFindByNameOrAlias(sourceFields, currentSegment, out var fieldKey, out var fieldDef)) return;
+        var field = FindChildByNameOrAlias(sourceFields, currentSegment);
+        if (field is null) return;
 
+        // A name-only update would overwrite another alias of the same underlying field.
+        var existing = Helpers.FindByOrdinalNameAndAlias(targetFields, field.Name, field._alias);
         if (isLeafPath)
         {
-            // Same isolation rule as the Dictionary variant above: the preserved tree must
-            // never share FieldDefinition instances with the source.
-            targetFields.Set(fieldKey, fieldDef.DeepClone());
+            var clone = field.DeepClone();
+            if (existing is null) targetFields.Append(clone);
+            else targetFields.ReplaceReference(existing, clone);
             return;
         }
 
-        if (fieldDef._children is null) return;
-
-        var targetChild = GetOrAddTargetChild(targetFields, fieldKey, fieldDef);
-        ExtractMatchingFields(fieldDef._children, targetChild._children!, remainingPath);
+        if (field._children is null) return;
+        if (existing is null)
+        {
+            existing = CloneFieldWithoutChildren(field);
+            targetFields.Append(existing);
+        }
+        existing._children ??= new FieldChildren();
+        ExtractMatchingFields(field._children, existing._children, remainingPath);
     }
 
     private static bool SplitFirstSegment(ReadOnlySpan<char> path, out ReadOnlySpan<char> current, out ReadOnlySpan<char> remaining)
@@ -182,21 +210,28 @@ internal static class PreserveExtensions
         return false;
     }
 
-    private static bool TryFindByNameOrAlias(FieldChildren children, ReadOnlySpan<char> nameOrAlias, out string key, out FieldDefinition field)
+    private static FieldDefinition? FindChildByNameOrAlias(FieldChildren children, ReadOnlySpan<char> segment)
     {
-        foreach (var f in children.AsSpan())
+#if NET9_0_OR_GREATER
+        // Wide selections already have a name index. Only trust a hit whose current
+        // response key is the name itself. .NET 8 would allocate a string to probe it.
+        if (children.Find(segment) is { _alias: null } plain && segment.SequenceEqual(plain.Name)) return plain;
+#endif
+        // A later response key may match exactly, even after a case-insensitive hit.
+        FieldDefinition? byResponseKey = null;
+        FieldDefinition? byName = null;
+        foreach (var field in children.AsSpan())
         {
-            if (f.Name.AsSpan().Equals(nameOrAlias, StringComparison.OrdinalIgnoreCase)
-                || (f.Alias is { Length: > 0 } alias && alias.AsSpan().Equals(nameOrAlias, StringComparison.OrdinalIgnoreCase)))
+            var key = field._effectiveName.AsSpan();
+            if (segment.Equals(key, StringComparison.OrdinalIgnoreCase))
             {
-                key = f.Name;
-                field = f;
-                return true;
+                if (segment.SequenceEqual(key)) return field;
+                byResponseKey ??= field;
             }
+            else if (field._alias is not null && byName is null && segment.Equals(field.Name.AsSpan(), StringComparison.OrdinalIgnoreCase))
+                byName = field;
         }
-        key = string.Empty;
-        field = null!;
-        return false;
+        return byResponseKey ?? byName;
     }
 
     private static FieldDefinition GetOrAddTargetChild(Dictionary<string, FieldDefinition> target, string fieldKey, FieldDefinition source)
@@ -205,17 +240,6 @@ internal static class PreserveExtensions
         {
             existing = CloneFieldWithoutChildren(source);
             target[fieldKey] = existing;
-        }
-        existing._children ??= new FieldChildren();
-        return existing;
-    }
-
-    private static FieldDefinition GetOrAddTargetChild(FieldChildren targetFields, string fieldKey, FieldDefinition source)
-    {
-        if (!targetFields.TryGetValue(fieldKey, out var existing) || existing is null)
-        {
-            existing = CloneFieldWithoutChildren(source);
-            targetFields.Set(fieldKey, existing);
         }
         existing._children ??= new FieldChildren();
         return existing;
@@ -237,7 +261,7 @@ internal static class PreserveExtensions
             source.Name,
             source._type!,
             source.Alias,
-            source._arguments is null ? null : new SortedDictionary<string, object?>(source._arguments, StringComparer.OrdinalIgnoreCase))
+            source._arguments)
         {
             Path = source.Path
         };
@@ -271,67 +295,107 @@ internal static class PreserveExtensions
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static KeyValuePair<string, FieldDefinition>? FindFieldByNameOrAlias(IReadOnlyDictionary<string, FieldDefinition>? fields, ReadOnlySpan<char> nameOrAlias)
     {
+        // PreserveAtPath uses the returned key to construct a path for Build(). A child
+        // name alone cannot distinguish two aliases of the same underlying field.
+        if (fields is FieldChildren children)
+        {
+            var child = FindChildByNameOrAlias(children, nameOrAlias);
+            return child is null ? null : new KeyValuePair<string, FieldDefinition>(child._effectiveName, child);
+        }
+
+        KeyValuePair<string, FieldDefinition>? fallback = null;
+        KeyValuePair<string, FieldDefinition>? response = null;
         foreach (var kvp in fields!)
         {
-            if (MatchesKeyNameOrAlias(kvp, nameOrAlias))
-            {
-                return kvp;
-            }
+            var field = kvp.Value;
+            if (nameOrAlias.SequenceEqual(field._effectiveName)) return kvp;
+            if (response is null && nameOrAlias.Equals(field._effectiveName.AsSpan(), StringComparison.OrdinalIgnoreCase))
+                response = kvp;
+
+            // A dictionary key can be an aliased root's original name. A later root
+            // with that response key wins over the backwards-compatible name lookup.
+            if (fallback is null && (nameOrAlias.Equals(kvp.Key.AsSpan(), StringComparison.OrdinalIgnoreCase)
+                || (field._alias is not null && nameOrAlias.Equals(field.Name.AsSpan(), StringComparison.OrdinalIgnoreCase))))
+                fallback = kvp;
         }
 
-        return null;
+        return response ?? fallback;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool MatchesKeyNameOrAlias(KeyValuePair<string, FieldDefinition> kvp, ReadOnlySpan<char> nameOrAlias)
-        => nameOrAlias.Equals(kvp.Key.AsSpan(), StringComparison.OrdinalIgnoreCase)
-        || nameOrAlias.Equals(kvp.Value.Name.AsSpan(), StringComparison.OrdinalIgnoreCase)
-        || (!string.IsNullOrEmpty(kvp.Value.Alias) && nameOrAlias.Equals(kvp.Value.Alias.AsSpan(), StringComparison.OrdinalIgnoreCase));
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ExtractVariablesFromFields(FieldChildren children, SortedSet<Variable> variables)
+    // Named fragments are stored separately from their spreads. Visit each definition once,
+    // even when it is spread in several places or the spreads form a cycle.
+    internal static void ExtractVariables(QueryDefinition definition, SortedSet<Variable> variables,
+        OperationVariables? declarations = null)
     {
-        foreach (var field in children.AsSpan())
+        foreach (var field in definition.FieldsInternal.Values)
         {
-            ExtractVariablesFromField(field, variables);
+            ExtractVariablesFromField(field, variables, declarations);
+        }
+
+        if (definition._namedFragments is null) return;
+        foreach (var fragment in definition._namedFragments.Values)
+        {
+            ExtractSelectionVariables(fragment._fields, fragment._fragments, variables, declarations);
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ExtractVariablesFromFields(Dictionary<string, FieldDefinition> fields, SortedSet<Variable> variables)
-    {
-        foreach (var field in fields.Values)
-        {
-            ExtractVariablesFromField(field, variables);
-        }
-    }
-
-    // A preserved field's conditional-include directive — or any custom directive carrying a
-    // Variable argument — must keep its variable declared in the projected query's signature,
-    // exactly like a field argument does. Without this, a preserved field with an include/skip
-    // condition would render referencing a variable never declared, which a GraphQL server rejects.
-    [System.Diagnostics.CodeAnalysis.SuppressMessage(
-        "Major Code Smell", "S3267:Loops should be simplified using the \"Where\" LINQ method",
-        Justification = "Plain foreach avoids a Where enumerator allocation on the preservation hot path.")]
-    private static void ExtractVariablesFromField(FieldDefinition field, SortedSet<Variable> variables)
+    private static void ExtractVariablesFromField(FieldDefinition field, SortedSet<Variable> variables,
+        OperationVariables? declarations)
     {
         if (field._arguments?.Count > 0)
         {
             Helpers.ExtractVariablesFromValue(field._arguments, variables);
         }
-        if (field._directives is { Count: > 0 } directives)
+        ExtractDirectiveVariables(field._directives, variables, declarations);
+        ExtractSelectionVariables(field._children, field._fragments, variables, declarations);
+    }
+
+    private static void ExtractSelectionVariables(FieldChildren? fields,
+        Dictionary<string, InlineFragmentDefinition>? fragments, SortedSet<Variable> variables,
+        OperationVariables? declarations)
+    {
+        if (fields is not null)
         {
-            foreach (var directive in directives)
+            foreach (var field in fields.AsSpan())
             {
-                if (directive.Arguments is { Count: > 0 })
-                {
-                    Helpers.ExtractVariablesFromValue(directive.Arguments, variables);
-                }
+                ExtractVariablesFromField(field, variables, declarations);
             }
         }
-        if (field._children is { Count: > 0 })
+
+        if (fragments is null) return;
+        foreach (var fragment in fragments.Values)
         {
-            ExtractVariablesFromFields(field._children, variables);
+            ExtractDirectiveVariables(fragment._directives, variables, declarations);
+            ExtractSelectionVariables(fragment._fields, fragment._fragments, variables, declarations);
         }
+    }
+
+    private static void ExtractDirectiveVariables(List<FieldDirective>? directives, SortedSet<Variable> variables,
+        OperationVariables? declarations)
+    {
+        if (directives is null) return;
+        foreach (var directive in directives)
+        {
+            if (directive.IsUntypedCondition && directive.Arguments?["if"] is Variable condition)
+            {
+                if (variables is OperationVariables.LiveReferences live) live.AddCondition(condition.Name);
+                else if (variables is OperationVariables target)
+                    target.Promote(ResolveCondition(condition, declarations));
+                continue;
+            }
+            Helpers.ExtractVariablesFromValue(directive.Arguments, variables);
+        }
+    }
+
+    // The string overload stores Boolean! as a placeholder. Preserve the type declared by
+    // the source operation even when the selection containing the typed use is omitted.
+    private static Variable ResolveCondition(Variable condition, OperationVariables? declarations)
+    {
+        if (declarations is null) return condition;
+        foreach (var variable in declarations)
+        {
+            if (variable.Name == condition.Name) return variable;
+        }
+        return condition;
     }
 }

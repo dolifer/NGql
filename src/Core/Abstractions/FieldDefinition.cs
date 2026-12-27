@@ -14,7 +14,9 @@ public sealed record FieldDefinition
     internal FieldChildren? _children;
     internal string? _type;
     internal string? _alias;
-    internal SortedDictionary<string, object?>? _arguments;
+    // Builder-owned maps support indexed traversal. A caller-supplied sorted dictionary
+    // stays live through the public constructor, so keep both behind the mutable interface.
+    internal IDictionary<string, object?>? _arguments;
 
     // Fragments, spreads, directives and metadata are absent on most fields. Keeping them behind
     // one reference saves three object slots per field. The holder is immutable and replaced on
@@ -87,7 +89,7 @@ public sealed record FieldDefinition
                 ? null
                 : new OptionalState(fragments, spreadFragments, directives, metadata);
     }
-    internal string Path { get; init; } = string.Empty;
+    internal string Path { get; set; } = string.Empty;
 
     /// <summary>
     /// Cached result of "does this field's subtree contain any arguments?".
@@ -145,6 +147,12 @@ public sealed record FieldDefinition
     private CachedBoolean _isArray;
     private CachedBoolean _isNullable;
 
+    internal void ChangeType(string? type)
+    {
+        _type = type;
+        _isArray = _isNullable = CachedBoolean.Unknown;
+    }
+
     private enum CachedBoolean : byte
     {
         Unknown,
@@ -201,11 +209,11 @@ public sealed record FieldDefinition
         _children = AsChildren(fields);
     }
 
-    private static SortedDictionary<string, object?>? ToSortedArguments(IDictionary<string, object?>? arguments)
+    private static SortedList<string, object?>? ToSortedArguments(IDictionary<string, object?>? arguments)
     {
         if (arguments is null) return null;
         if (arguments.Count == 0) return null;
-        var sorted = new SortedDictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        var sorted = new SortedList<string, object?>(arguments.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var kvp in arguments) sorted[kvp.Key] = kvp.Value;
         return sorted;
     }
@@ -375,7 +383,7 @@ public sealed record FieldDefinition
     /// </summary>
     [JsonPropertyName("arguments")]
     public IReadOnlyDictionary<string, object?> Arguments
-        => _arguments ?? EmptyReadOnlyArguments;
+        => (IReadOnlyDictionary<string, object?>?)_arguments ?? EmptyReadOnlyArguments;
 
     /// <summary>
     /// Metadata associated with the field definition.

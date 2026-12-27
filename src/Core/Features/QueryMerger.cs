@@ -19,21 +19,65 @@ internal static class QueryMerger
         QueryBuilder? queryBuilder,
         in QueryDefinition incomingQuery)
     {
+        // Validate all response keys before importing even the first variable, fragment or root.
+        if (targetDefinition._fields is { Count: > 0 } roots && incomingQuery._fields is { } incoming &&
+            GetEffectiveMergingStrategy(targetDefinition.MergingStrategy, incomingQuery.MergingStrategy) == MergingStrategy.MergeByDefault)
+        {
+            foreach (var field in incoming.Values)
+            {
+                if (targetDefinition.OperationType == OperationType.Mutation || field._alias is not null)
+                    FieldFactory.EnsureAliasIsFree(roots, field.Name, field._effectiveName, targetDefinition.OperationType);
+            }
+        }
+
         // Named fragments are operation-scoped, not field-scoped: merge them even when the incoming
         // query declares nothing but fragments (an unusual but valid shape — the renderer emits
         // declared-but-unused fragment definitions).
+        // Re-checking variable use walks the whole operation, so only ask for it when this merge can
+        // overwrite an argument or a conditional directive.
+        if (targetDefinition._variables is { } variables && CanOverwrite(targetDefinition, incomingQuery))
+            variables.MarkReplaced();
         MergeNamedFragments(targetDefinition, incomingQuery);
         MergeVariables(targetDefinition, incomingQuery);
 
         if (incomingQuery._fields == null || incomingQuery._fields.Count == 0) return;
 
-        var beforeCount = targetDefinition.Fields.Count;
+        var beforeCount = targetDefinition.FieldsInternal.Count;
         ApplyFieldMerge(targetDefinition, incomingQuery, targetDefinition.MergingStrategy, queryMap);
 
-        if (targetDefinition.Fields.Count != beforeCount)
+        if (targetDefinition.FieldsInternal.Count != beforeCount)
         {
             queryMap.UpdateRootMapping(targetDefinition);
         }
+    }
+
+    // A default merge overwrites same-named fields. Field-path merging requires equal arguments
+    // first, but merges fragment bodies without that check.
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3267:Loops should be simplified using LINQ",
+        Justification = "Runs on every Include; LINQ would allocate an enumerator and a delegate.")]
+    private static bool CanOverwrite(QueryDefinition target, QueryDefinition incoming)
+    {
+        if (GetEffectiveMergingStrategy(target.MergingStrategy, incoming.MergingStrategy) == MergingStrategy.MergeByDefault ||
+            incoming._namedFragments is { Count: > 0 })
+            return true;
+
+        if (incoming._fields is null) return false;
+        foreach (var field in incoming._fields.Values)
+        {
+            if (HasInlineFragments(field)) return true;
+        }
+        return false;
+    }
+
+    private static bool HasInlineFragments(FieldDefinition field)
+    {
+        if (field._fragments is { Count: > 0 }) return true;
+        if (field._children is null) return false;
+        foreach (var child in field._children.AsSpan())
+        {
+            if (HasInlineFragments(child)) return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -75,18 +119,10 @@ internal static class QueryMerger
 
     private static void MergeVariables(QueryDefinition targetDefinition, in QueryDefinition incomingQuery)
     {
-        var incomingVars = incomingQuery._variables;
+        var incomingVars = incomingQuery.ActiveVariables;
         if (incomingVars is null || incomingVars.Count == 0) return;
 
-        var targetVars = targetDefinition._variables;
-        if (targetVars is null)
-        {
-            targetDefinition.Variables = new SortedSet<Variable>(incomingVars);
-            return;
-        }
-
-        foreach (var v in incomingVars)
-            targetVars.Add(v);
+        targetDefinition.VariableSink.MergeFrom(incomingVars);
     }
 
     /// <summary>
@@ -104,18 +140,30 @@ internal static class QueryMerger
         var fields = targetDefinition.FieldsInternal;
         var strategy = GetEffectiveMergingStrategy(rootStrategy, incomingQuery.MergingStrategy);
         var queryName = incomingQuery.Name;
+        // Preserve sibling aliases selected together in one query. Independent queries may
+        // still merge compatible fields by path, even when their root aliases differ.
+        Dictionary<string, int>? aliasCounts = null;
+        if (strategy == MergingStrategy.MergeByFieldPath && targetDefinition.OperationType == OperationType.Query
+            && incomingQuery.FieldsInternal.Count > 1)
+        {
+            foreach (var field in incomingQuery.FieldsInternal.Values)
+            {
+                if (field._alias is null) continue;
+                aliasCounts ??= new(StringComparer.Ordinal);
+                aliasCounts[field.Name] = aliasCounts.GetValueOrDefault(field.Name) + 1;
+            }
+        }
 
         foreach (var (originalFieldKey, incomingField) in incomingQuery.FieldsInternal)
         {
+            if (incomingField._alias is { } alias)
+                fields = targetDefinition.FieldsForAlias(alias);
             switch (strategy)
             {
                 case MergingStrategy.MergeByDefault:
-                    // FieldBuilder.Include may insert a brand-new root key (when no existing
-                    // field shares its Name) — resync the merge index by count on next use rather
-                    // than tracking this path's insertions individually, since MergeByDefault
-                    // never consults FindMergeTarget/the fingerprint index itself.
-                    FieldBuilder.Include(fields, incomingField);
-                    queryMap.SetMapping(queryName, originalFieldKey);
+                    var responseKey = GetDefaultResponseKey(targetDefinition, incomingField);
+                    FieldBuilder.Include(fields, incomingField, responseKey);
+                    queryMap.SetMapping(queryName, responseKey ?? originalFieldKey);
                     break;
 
                 case MergingStrategy.NeverMerge:
@@ -123,7 +171,8 @@ internal static class QueryMerger
                     break;
 
                 case MergingStrategy.MergeByFieldPath:
-                    ApplyMergeByFieldPath(targetDefinition, originalFieldKey, incomingField, queryMap, queryName);
+                    var siblingAlias = aliasCounts?.GetValueOrDefault(incomingField.Name) > 1;
+                    ApplyMergeByFieldPath(targetDefinition, originalFieldKey, incomingField, queryMap, queryName, siblingAlias);
                     break;
 
                 default:
@@ -132,15 +181,27 @@ internal static class QueryMerger
         }
     }
 
+    private static string? GetDefaultResponseKey(QueryDefinition target, FieldDefinition incoming)
+    {
+        if (target.OperationType == OperationType.Mutation) return incoming._effectiveName;
+        if (incoming._alias is not { } alias) return null;
+
+        // Keep the first query alias addressable by the field name. Route subsequent
+        // aliases by their response keys so the path fallback cannot merge them together.
+        var fields = target.FieldsInternal;
+        return FieldFactory.UseAliasAsRootKey(fields, target.OperationType, incoming.Name, alias) ? alias : null;
+    }
+
     private static void ApplyMergeByFieldPath(
         QueryDefinition targetDefinition,
         string originalFieldKey,
         FieldDefinition incomingField,
         QueryMap queryMap,
-        string queryName)
+        string queryName,
+        bool siblingAlias)
     {
         var fields = targetDefinition.FieldsInternal;
-        var mergeTarget = FindMergeTarget(targetDefinition, fields, incomingField);
+        var mergeTarget = FindMergeTarget(targetDefinition, fields, incomingField, siblingAlias);
 
         if (mergeTarget == null)
         {
@@ -211,8 +272,19 @@ internal static class QueryMerger
     private static (string Key, FieldDefinition Field)? FindMergeTarget(
         QueryDefinition targetDefinition,
         Dictionary<string, FieldDefinition> existingFields,
-        FieldDefinition incomingField)
+        FieldDefinition incomingField,
+        bool siblingAlias)
     {
+        // A mutation's response key uniquely identifies a write. Looking in the name-based
+        // fingerprint bucket would also match other aliases with identical arguments.
+        if (targetDefinition.OperationType == OperationType.Mutation)
+        {
+            var key = incomingField._effectiveName;
+            return existingFields.TryGetValue(key, out var target) && !target.IsNeverMerge
+                && target.Name == incomingField.Name && FieldDefinitionExtensions.CanMergeFields(target, incomingField)
+                ? (key, target) : null;
+        }
+
         // Deep (subtree) fingerprint — strictly refines the old own-arguments-only fingerprint by
         // also folding in every descendant whose subtree carries an argument anywhere (see
         // FieldDefinitionExtensions.ComputeDeepFingerprint for the full conservatism proof). This is
@@ -232,12 +304,23 @@ internal static class QueryMerger
             existingFields, incomingField.Name, incomingFingerprint);
         if (candidateKeys is null) return null;
 
+        // Prefer the same response key only when the index offers a choice. Probing a root
+        // from a different fingerprint bucket would needlessly enumerate its arguments.
+        var responseKey = incomingField._effectiveName;
+        if (candidateKeys.Count > 1 && existingFields.TryGetValue(responseKey, out var sameKey) &&
+            !sameKey.IsNeverMerge && sameKey.Name == incomingField.Name && sameKey._effectiveName == responseKey &&
+            FieldDefinitionExtensions.ComputeDeepFingerprint(sameKey) == incomingFingerprint &&
+            FieldDefinitionExtensions.CanMergeFields(sameKey, incomingField))
+        {
+            return (responseKey, sameKey);
+        }
+
         foreach (var key in candidateKeys)
         {
             if (!existingFields.TryGetValue(key, out var existingField))
                 continue;
 
-            if (existingField.IsNeverMerge)
+            if (existingField.IsNeverMerge || (siblingAlias && existingField._alias != incomingField._alias))
                 continue;
 
             // CanMergeFields remains the sole source of truth — the fingerprint match above is a

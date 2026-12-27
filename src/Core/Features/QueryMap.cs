@@ -15,6 +15,14 @@ internal sealed class QueryMap
     /// </summary>
     public void SetMapping(string queryName, string fieldKey) => _mappings[queryName] = fieldKey;
 
+    internal void RenameRoot(string oldKey, string newKey)
+    {
+        foreach (var (name, key) in _mappings)
+        {
+            if (key == oldKey) _mappings[name] = newKey;
+        }
+    }
+
     /// <summary>
     /// Gets the mapped path for a query name or returns the original name if no mapping exists.
     /// </summary>
@@ -29,11 +37,12 @@ internal sealed class QueryMap
     /// <param name="definition">The query definition to update mapping for</param>
     public void UpdateRootMapping(QueryDefinition definition)
     {
-        if (definition.Fields.Count > 0)
+        var fields = definition.FieldsInternal;
+        if (fields.Count > 0)
         {
             // Keep existing root mapping if it exists and points to a valid field
             if (_mappings.TryGetValue(definition.Name, out var existingPath) &&
-                definition.Fields.ContainsKey(existingPath))
+                fields.ContainsKey(existingPath))
             {
                 return; // Keep the existing valid mapping
             }
@@ -41,7 +50,7 @@ internal sealed class QueryMap
             // If we don't have a valid mapping, use the first field. Iterate the concrete
             // dictionary via its struct enumerator; going through the read-only interface would
             // box the enumerator and allocate on every build.
-            using var enumerator = definition.FieldsInternal.GetEnumerator();
+            using var enumerator = fields.GetEnumerator();
             if (enumerator.MoveNext())
             {
                 _mappings[definition.Name] = enumerator.Current.Value._effectiveName;
@@ -119,24 +128,32 @@ internal sealed class QueryMap
         Justification = "Runs on every GetPathTo cache miss — a plain foreach over Dictionary.Values uses the struct enumerator and avoids the FirstOrDefault closure + interface enumerator allocations.")]
     private static FieldDefinition? FindRootField(QueryDefinition queryDefinition, string rootPath)
     {
-        if (queryDefinition.FieldsInternal.TryGetValue(rootPath, out var field))
-        {
+        var roots = queryDefinition.FieldsInternal;
+        if (roots.TryGetValue(rootPath, out var field) && field._effectiveName == rootPath)
             return field;
-        }
 
-        foreach (var candidate in queryDefinition.FieldsInternal.Values)
-        {
-            if (string.Equals(candidate.Alias, rootPath, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(candidate.Name, rootPath, StringComparison.OrdinalIgnoreCase))
-            {
-                return candidate;
-            }
-        }
-
-        return null;
+        return queryDefinition.OperationType == OperationType.Mutation
+            ? FindMutationRoot(roots, rootPath)
+            : PreserveExtensions.FindFieldByNameOrAlias(roots, rootPath)?.Value;
     }
 
-    private static string[] BuildPathToNode(FieldDefinition rootField, string nodePath)
+    // Each alias is a distinct write. A bare field name may stand in for an alias only
+    // when there is exactly one matching write and no literal response key takes precedence.
+    internal static FieldDefinition? FindMutationRoot(Dictionary<string, FieldDefinition> fields, ReadOnlySpan<char> segment)
+    {
+        FieldDefinition? byName = null;
+        var ambiguous = false;
+        foreach (var (key, field) in fields)
+        {
+            if (segment.SequenceEqual(key)) return field;
+            if (!segment.SequenceEqual(field.Name)) continue;
+            ambiguous = byName is not null;
+            byName = field;
+        }
+        return ambiguous ? null : byName;
+    }
+
+    internal static string[] BuildPathToNode(FieldDefinition rootField, string nodePath)
     {
         var targetNode = GetTargetNodeName(nodePath);
 

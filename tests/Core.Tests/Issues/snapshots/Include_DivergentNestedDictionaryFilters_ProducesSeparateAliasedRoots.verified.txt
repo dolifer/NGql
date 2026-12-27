@@ -3,7 +3,7 @@
         entity{
             edges{
                 node{
-                    playerId(filter:{segment:"segment0"})
+                    userId(filter:{segment:"segment0"})
                 }
             }
         }
@@ -12,7 +12,7 @@
         entity{
             edges{
                 node{
-                    playerId(filter:{segment:"segment1"})
+                    userId(filter:{segment:"segment1"})
                 }
             }
         }
@@ -21,7 +21,7 @@
         entity{
             edges{
                 node{
-                    playerId(filter:{segment:"segment2"})
+                    userId(filter:{segment:"segment2"})
                 }
             }
         }

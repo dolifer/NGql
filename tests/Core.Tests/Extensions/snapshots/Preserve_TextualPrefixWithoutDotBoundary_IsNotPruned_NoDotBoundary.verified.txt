@@ -2,7 +2,7 @@
     TestQuery:user{
         Id:id
     }
-    TestQuery:userProfile{
+    TestQuery2:userProfile{
         Id:id2
     }
 }

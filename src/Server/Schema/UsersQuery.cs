@@ -9,8 +9,8 @@ public sealed class UsersQuery : ObjectGraphType
 {
     public UsersQuery(ISender sender)
     {
-        Field<ExtendedUsersType>("foo").ResolveAsync(context => Task.FromResult<object>(new { })!);
-        Field<ExtendedUsersType>("bar").ResolveAsync(context => Task.FromResult<object>(new { })!);
+        Field<ExtendedUsersType>("foo").ResolveAsync(context => Task.FromResult<object?>(new { }));
+        Field<ExtendedUsersType>("bar").ResolveAsync(context => Task.FromResult<object?>(new { }));
 
         Field<ListGraphType<UserType>>("users").ResolveAsync(async context => await sender.Send(new Commands.UsersQuery()));
 

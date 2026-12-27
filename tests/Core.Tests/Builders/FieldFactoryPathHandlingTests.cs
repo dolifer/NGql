@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using NGql.Core.Builders;
@@ -413,37 +415,35 @@ public class FieldFactoryPathHandlingTests
     [Fact]
     public async Task FieldFactory_GetOrAddField_ConcurrentAccess_ThreadSafe()
     {
-        // Arrange
+        const int workerCount = 8;
+        const int fieldCount = 50;
         var fields = new Dictionary<string, FieldDefinition>();
-        var threadCount = 8;
-        var tasks = new Task[threadCount];
-        var exceptions = new System.Collections.Concurrent.ConcurrentBag<Exception>();
+        using var start = new Barrier(workerCount);
 
-        // Act
-        for (int t = 0; t < threadCount; t++)
+        // Dedicated workers reach the same cold dictionary together even on small thread pools.
+        var workers = Enumerable.Range(0, workerCount).Select(worker => Task.Factory.StartNew(() =>
         {
-            tasks[t] = Task.Run(() =>
+            if (!start.SignalAndWait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            for (int i = 0; i < fieldCount; i++)
             {
-                try
-                {
-                    for (int i = 0; i < 50; i++)
-                    {
-                        var path = $"user.field{i}";
-                        FieldFactory.GetOrAddField(fields, path.AsSpan(), "String".AsSpan(), null);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    exceptions.Add(ex);
-                }
-            });
+                FieldFactory.GetOrAddField(fields, $"user.worker{worker}.field{i}", "String", null);
+                FieldFactory.GetOrAddField(fields, $"user.field{i}", "String", null);
+            }
+            FieldFactory.GetOrAddField(fields, $"root{worker}", "String", null);
+            FieldFactory.GetOrAddField(fields, $"String user.typed{worker}", "String", null);
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+
+        await Task.WhenAll(workers);
+
+        var ids = Enumerable.Range(0, workerCount);
+        var leaves = Enumerable.Range(0, fieldCount).Select(i => $"field{i}").ToArray();
+        fields.Keys.Should().BeEquivalentTo(ids.Select(i => $"root{i}").Append("user"));
+        var user = fields["user"].Fields;
+        user.Keys.Should().BeEquivalentTo(leaves.Concat(ids.Select(i => $"worker{i}")).Concat(ids.Select(i => $"typed{i}")));
+        foreach (var id in ids)
+        {
+            user[$"worker{id}"].Fields.Keys.Should().BeEquivalentTo(leaves);
         }
-
-        await Task.WhenAll(tasks);
-
-        // Assert
-        exceptions.Should().BeEmpty();
-        fields.Should().ContainKey("user");
     }
 
     [Fact]

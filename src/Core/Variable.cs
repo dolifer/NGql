@@ -56,6 +56,9 @@ public readonly struct Variable : IComparable, IComparable<Variable>, IEquatable
         return nameComparison != 0 ? nameComparison : string.Compare(Type, other.Type, StringComparison.OrdinalIgnoreCase);
     }
 
+    // Public equality historically ignores case, but GraphQL distinguishes both names and types.
+    internal bool HasSameDeclaration(Variable other) => Name == other.Name && Type == other.Type;
+
     internal void Print(StringBuilder builder, string key, bool isRootElement)
     {
         builder.Append(isRootElement ? Name : key);

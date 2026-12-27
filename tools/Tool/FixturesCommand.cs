@@ -13,7 +13,7 @@ internal sealed class FixturesCommand : AsyncCommand<FixturesCommand.Settings>
 {
     public sealed class Settings : CommandSettings { }
 
-    public override async Task<int> ExecuteAsync(CommandContext context, Settings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, Settings settings, CancellationToken cancellationToken)
     {
         var fixturesDir = FixtureSupport.ResolveFixturesDir();
         if (!Directory.Exists(fixturesDir))
@@ -36,7 +36,7 @@ internal sealed class FixturesCommand : AsyncCommand<FixturesCommand.Settings>
         {
             var name = Path.GetFileNameWithoutExtension(snippetPath);
             var expectedPath = Path.Combine(fixturesDir, $"{name}.expected");
-            if (await FixtureSupport.RunFixture(snippetPath, expectedPath))
+            if (await FixtureSupport.RunFixture(snippetPath, expectedPath, cancellationToken))
                 pass++;
             else
                 fail++;
@@ -62,7 +62,7 @@ internal sealed class FixtureCommand : AsyncCommand<FixtureCommand.Settings>
         public string Name { get; init; } = string.Empty;
     }
 
-    public override async Task<int> ExecuteAsync(CommandContext context, Settings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, Settings settings, CancellationToken cancellationToken)
     {
         var fixturesDir = FixtureSupport.ResolveFixturesDir();
         var snippetPath  = Path.Combine(fixturesDir, $"{settings.Name}.snippet");
@@ -73,7 +73,7 @@ internal sealed class FixtureCommand : AsyncCommand<FixtureCommand.Settings>
             return ExitCodes.FileNotFound;
         }
 
-        return await FixtureSupport.RunFixture(snippetPath, expectedPath)
+        return await FixtureSupport.RunFixture(snippetPath, expectedPath, cancellationToken)
             ? ExitCodes.Ok
             : ExitCodes.RenderFailed;
     }
@@ -81,10 +81,10 @@ internal sealed class FixtureCommand : AsyncCommand<FixtureCommand.Settings>
 
 internal static class FixtureSupport
 {
-    public static async Task<bool> RunFixture(string snippetPath, string expectedPath)
+    public static async Task<bool> RunFixture(string snippetPath, string expectedPath, CancellationToken cancellationToken = default)
     {
         var name = Path.GetFileNameWithoutExtension(snippetPath);
-        var snippet = await File.ReadAllTextAsync(snippetPath);
+        var snippet = await File.ReadAllTextAsync(snippetPath, cancellationToken);
         var result = await SnippetRunner.CompileAndRun(snippet);
 
         if (!result.Ok)
@@ -103,7 +103,7 @@ internal static class FixtureSupport
             return true;
         }
 
-        var expected = (await File.ReadAllTextAsync(expectedPath)).Replace("\r\n", "\n").TrimEnd();
+        var expected = (await File.ReadAllTextAsync(expectedPath, cancellationToken)).Replace("\r\n", "\n").TrimEnd();
         var actual = result.Output.Replace("\r\n", "\n").TrimEnd();
 
         if (expected == actual)

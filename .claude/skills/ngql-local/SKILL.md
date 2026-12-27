@@ -160,7 +160,7 @@ The tool JSON-parses each value; bare strings fall through.
 
 ## Output rules
 
-NGql renders with: 4-space indent, tight braces (`users{` not `users {`), fields **sorted alphabetically** within a selection set, aliases appended after the un-aliased duplicate, strings double-quoted, enums unquoted, variables as `$name:Type` in the operation signature.
+NGql renders top-level mutation fields in insertion order. Add them in the order the server should execute them. Other selection sets sort alphabetically, with aliased duplicates after the unaliased field. Use four-space indentation, tight braces (`users{`), double-quoted strings, unquoted enums and `$name:Type` in the operation signature.
 
 When the user is wiring the query into application code (not rendering through `ngql`), mention the allocation-free sinks once if they are building requests in a hot path: `AppendTo(StringBuilder)`, `WriteTo(TextWriter)` and `WriteUtf8(IBufferWriter<byte>)` produce output byte-identical to `ToString()` without the intermediate string. Snippets for `ngql` still end in the builder expression itself.
 

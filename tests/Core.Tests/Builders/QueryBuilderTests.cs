@@ -979,11 +979,11 @@ public class QueryBuilderTests
     [InlineData("list-both-empty")]          // AreListsEqual count==0 short-circuit
     public void QueryBuilder_Include_MergeByFieldPath_NestedArgEquality_Branches(string scenario)
     {
-        QueryBuilder Build(object filterValue)
+        static QueryBuilder Build(object filterValue)
             => QueryBuilder.CreateDefaultBuilder("Q", MergingStrategy.MergeByFieldPath)
                 .AddField("posts", new Dictionary<string, object?> { ["filter"] = filterValue });
 
-        QueryBuilder BuildIds(object idsValue)
+        static QueryBuilder BuildIds(object idsValue)
             => QueryBuilder.CreateDefaultBuilder("Q", MergingStrategy.MergeByFieldPath)
                 .AddField("posts", new Dictionary<string, object?> { ["ids"] = idsValue });
 

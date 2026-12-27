@@ -8,7 +8,8 @@ JUNIT_DIR      := $(ARTIFACTS)/test-results/junit
 COVERAGE_DIR   := $(ARTIFACTS)/coverage-report
 PACKAGES_DIR   := $(ARTIFACTS)/packages
 NUGET_SOURCE   := https://api.nuget.org/v3/index.json
-NUGET_API_KEY  ?=
+GITVERSION     := dotnet tool run dotnet-gitversion --
+PACK_ARGS      := --output "$(PACKAGES_DIR)" $(if $(filter true,$(PREVIEW)),--preview)
 
 TOOL_PROJECT   := tools/Tool/Tool.csproj
 
@@ -30,7 +31,7 @@ SKILL_BOT_EMAIL    ?= noreply@github.com
 DRY_RUN            ?=
 
 .DEFAULT_GOAL := test
-.PHONY: help clean restore build test coverage report pack publish ci rebuild tools skill-eval skill-version skill-stage skill-publish-preview skill-publish-stable
+.PHONY: help clean restore build test coverage report pack publish ci rebuild tools gitversion skill-eval skill-version skill-stage skill-publish-preview skill-publish-stable
 
 help:
 	@echo "Targets:"
@@ -40,11 +41,11 @@ help:
 	@echo "  test       build + run tests with coverage (cobertura + junit)"
 	@echo "  report     Generate HTML coverage report + badges from existing cobertura"
 	@echo "  coverage   test + report"
-	@echo "  pack       build + dotnet pack $(CORE_PROJECT) -> $(PACKAGES_DIR)"
-	@echo "  publish    pack + push *.nupkg to NuGet (needs NUGET_API_KEY)"
+	@echo "  pack       build and verify both packages in $(PACKAGES_DIR)"
+	@echo "  publish    pack + push only the verified pair to NuGet (needs NUGET_API_KEY)"
 	@echo "  ci         clean + coverage (used by GitHub Actions; always starts fresh)"
 	@echo "  rebuild    clean + test (force-clean local rebuild)"
-	@echo "  tools      Install dotnet-reportgenerator-globaltool if missing"
+	@echo "  tools      Restore pinned GitVersion and install ReportGenerator if missing"
 	@echo "  skill-eval               Run NGql Skill fixtures (or pass SNIPPET=path/to/file.cs)"
 	@echo "  skill-version            Print the computed Skill SemVer (CHANNEL=preview|stable, default preview)"
 	@echo "  skill-stage              Stage the Skill into $(SKILL_STAGE_DIR)/<channel>/ for inspection"
@@ -81,9 +82,11 @@ test: build
 			/p:ExcludeByFile=\"*.Generated.cs\" || exit $$?; \
 	done
 
-tools:
+gitversion:
+	@dotnet tool restore >&2
+
+tools: gitversion
 	@command -v reportgenerator >/dev/null 2>&1 || dotnet tool install -g dotnet-reportgenerator-globaltool
-	@command -v dotnet-gitversion >/dev/null 2>&1 || dotnet tool install -g GitVersion.Tool
 
 skill-eval:
 ifdef SNIPPET
@@ -102,18 +105,17 @@ CHANNEL ?= preview
 # the prerelease number (`1.0.1-preview.1` -> `.2` -> `.3`...). Distinct catalog versions
 # per publish without Makefile-side composition.
 ifndef VERSION
-SKILL_VERSION := $$(dotnet-gitversion /config $(SKILL_GITVERSION) /showvariable SemVer)
+SKILL_VERSION := $$($(GITVERSION) /config $(SKILL_GITVERSION) /showvariable SemVer)
 else
 SKILL_VERSION := $(VERSION)
 endif
 
-skill-version:
-	@command -v dotnet-gitversion >/dev/null 2>&1 || (echo "dotnet-gitversion not on PATH; run \`make tools\` first" && exit 1)
-	@dotnet-gitversion /config $(SKILL_GITVERSION) /showvariable SemVer
+skill-version: gitversion
+	@$(GITVERSION) /config $(SKILL_GITVERSION) /showvariable SemVer
 
 skill-stage: tools
 	@command -v python3 >/dev/null 2>&1 || (echo "python3 is required" && exit 1)
-	@version="$(SKILL_VERSION)"; \
+	@set -e; version="$(SKILL_VERSION)"; \
 	out="$(SKILL_STAGE_DIR)/$(CHANNEL)"; \
 	rm -rf $$out; \
 	mkdir -p $$out; \
@@ -173,32 +175,13 @@ report: tools
 
 coverage: test report
 
-pack: build tools
-	@base=$$(dotnet-gitversion /showvariable MajorMinorPatch); \
-	label=$$(dotnet-gitversion /showvariable PreReleaseLabel); \
-	commits=$$(dotnet-gitversion /showvariable CommitsSinceVersionSource); \
-	if [ -n "$$label" ]; then \
-		version="$$base-$$label.$$commits"; \
-	else \
-		version="$$base"; \
-	fi; \
-	echo "==> Packing $(CORE_PROJECT) as $$version"; \
-	dotnet pack $(CORE_PROJECT) --configuration $(CONFIG) --no-build --output $(PACKAGES_DIR) \
-		/p:PackageVersion=$$version \
-		/p:UpdateVersionProperties=false; \
-	echo "==> Packing $(TOOL_PROJECT) as $$version (lockstep with NGql.Core)"; \
-	dotnet pack $(TOOL_PROJECT) --configuration $(CONFIG) --output $(PACKAGES_DIR) \
-		/p:PackageVersion=$$version \
-		/p:Version=$$version \
-		/p:InformationalVersion=$$version \
-		/p:UpdateVersionProperties=false
+# Local packages and previews use pinned GitVersion. The stable workflow passes
+# the verified tag directly to eng/nuget.py and has no GitVersion CLI dependency.
+pack: gitversion
+	python3 eng/nuget.py pack $(PACK_ARGS)
 
 publish: pack
-	@test -n "$(NUGET_API_KEY)" || (echo "NUGET_API_KEY is required" && exit 1)
-	dotnet nuget push '$(PACKAGES_DIR)/*.nupkg' \
-		--skip-duplicate \
-		--api-key $(NUGET_API_KEY) \
-		--source $(NUGET_SOURCE)
+	python3 eng/nuget.py push $(PACK_ARGS) --source "$(NUGET_SOURCE)"
 
 ci:
 	$(MAKE) clean

@@ -11,7 +11,7 @@
     </PropertyGroup>
 
     <ItemGroup>
-      <PackageReference Include="BenchmarkDotNet" Version="0.15.7" />
+      <PackageReference Include="BenchmarkDotNet" Version="0.15.8" />
       <ProjectReference Include="..\..\src\Core\Core.csproj" />
     </ItemGroup>
 
