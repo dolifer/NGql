@@ -18,6 +18,12 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
+      - name: Require the tagged commit to be on main
+        run: |
+          git merge-base --is-ancestor HEAD origin/main || {
+            echo "::error::$GITHUB_REF_NAME is not on main. Merge the commit into main, then tag it."
+            exit 1
+          }
       - name: Install .NET SDKs (8, 9, 10)
         uses: actions/setup-dotnet@v5
         with:
