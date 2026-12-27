@@ -1,6 +1,8 @@
 name: Publish NuGet packages from tag
 
 on:
+  # Retry packaging the existing 2.3.0 tag without changing its source commit.
+  workflow_dispatch:
   push:
     # Ignore skill release tags — those go through release-skill.yml and don't ship NuGet.
     # `tags-ignore` alone (without `tags`) means "all tags except these patterns."
@@ -16,6 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'refs/tags/2.3.0' || github.ref }}
           fetch-depth: 0
           fetch-tags: true
       - name: Install .NET SDKs (8, 9, 10)
@@ -25,6 +28,14 @@ jobs:
             8.0.x
             9.0.x
             10.0.x
+      - name: Verify release source and install the compatible GitVersion CLI
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            test "$(git rev-parse HEAD)" = "67a49b8d3596e2febce23235e8adc3df6cb9e1b5"
+          fi
+          dotnet tool install --global GitVersion.Tool --version 6.5.0
+          test "$(dotnet-gitversion /showvariable MajorMinorPatch)" = "$(git describe --tags --exact-match)"
+          test -z "$(dotnet-gitversion /showvariable PreReleaseLabel)"
       # Trusted publishing: nuget.org exchanges the OIDC token for an API key that lasts one hour.
       # The matching policy on nuget.org names this file (release-package.yml), the owner
       # `dolifer`, and the packages NGql.Core and dotnet-ngql. No long-lived secret is involved.
