@@ -12,6 +12,32 @@ permissions:
   contents: read
 
 jobs:
+  check-packages:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+            10.0.x
+      - name: Check version rules and pinned GitVersion
+        run: |
+          python3 -B -m unittest discover -s eng
+          make pack
+      - name: Rehearse a tag release without publishing
+        run: |
+          git tag 0.0.0
+          python3 eng/nuget.py pack --tag 0.0.0
+          dotnet tool install dotnet-ngql --version 0.0.0 --tool-path "$RUNNER_TEMP/cli" --source "$PWD/artifacts/packages"
+          test "$("$RUNNER_TEMP/cli/ngql" --version)" = "0.0.0"
+
   build-and-test:
     runs-on: ubuntu-latest
     steps:

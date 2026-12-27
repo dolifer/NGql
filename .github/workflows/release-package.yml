@@ -2,13 +2,12 @@ name: Publish NuGet packages from tag
 
 on:
   push:
-    # Ignore skill release tags — those go through release-skill.yml and don't ship NuGet.
-    # `tags-ignore` alone (without `tags`) means "all tags except these patterns."
-    tags-ignore:
-      - 'skill-v*'
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
 
 jobs:
   publish:
+    if: github.event.deleted == false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -18,6 +17,7 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: false
       - name: Install .NET SDKs (8, 9, 10)
         uses: actions/setup-dotnet@v5
         with:
@@ -25,6 +25,8 @@ jobs:
             8.0.x
             9.0.x
             10.0.x
+      - name: Pack and verify the tagged library, CLI and symbols
+        run: python3 eng/nuget.py pack --tag "$GITHUB_REF_NAME"
       # Trusted publishing: nuget.org exchanges the OIDC token for an API key that lasts one hour.
       # The matching policy on nuget.org names this file (release-package.yml), the owner
       # `dolifer`, and the packages NGql.Core and dotnet-ngql. No long-lived secret is involved.
@@ -33,7 +35,7 @@ jobs:
         id: login
         with:
           user: dolifer
-      - name: Pack and publish
+      - name: Publish only the verified packages
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
-        run: make publish
+        run: python3 eng/nuget.py push --tag "$GITHUB_REF_NAME"

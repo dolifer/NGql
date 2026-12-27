@@ -995,6 +995,7 @@ The classic `Query` / `Mutation` API from 1.x still works and renders independen
 - **[Legacy API Reference](https://github.com/dolifer/NGql/blob/main/docs/reference/LEGACY.md)** — `Query` / `Mutation` Classic-API documentation
 - **[Test Suite](https://github.com/dolifer/NGql/tree/main/tests)** — runnable usage examples for every feature
 - **[Contributor Guide](https://github.com/dolifer/NGql/blob/main/CLAUDE.md)** — architecture, build commands, conventions
+- **[NuGet release checklist](./docs/reference/RELEASING.md)** — rehearse a tag, verify both packages and recover from failed uploads
 
 ---
 
