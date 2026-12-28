@@ -2,6 +2,8 @@
 
 **Run the package checks before pushing a tag.** A push of a numeric `X.Y.Z` tag starts [stable publishing](../../.github/workflows/release-package.yml) for both packages. Creating a GitHub release is a separate step. Leave the release in draft until both packages install from NuGet.
 
+**Tag stable releases on `main` only.** Both stable workflows (`X.Y.Z` and `skill-vX.Y.Z`) fail before publishing if the tagged commit is not on `main`. Prereleases can still be published from other branches.
+
 ## 1. Check the proposed release
 
 1. Select the reviewed commit. Check that **Build & Test** and **check-packages** passed for the changes you intend to release. Confirm the working tree is clean and the draft describes this revision.
